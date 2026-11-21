@@ -63,7 +63,7 @@ export function DocsBrowser({
               }}
               className={cx(
                 "rounded-lg px-3.5 py-1.5 text-[13px] transition-colors",
-                productId === p.id ? "bg-white/[0.07] text-snow" : "text-fog hover:text-snow/80"
+                productId === p.id ? "bg-panel-2 text-snow" : "text-fog hover:text-snow/80"
               )}
             >
               {p.name}
@@ -91,7 +91,7 @@ export function DocsBrowser({
             {tone.rules.map((r) => (
               <span
                 key={r}
-                className="rounded-full border border-hairline bg-white/[0.03] px-2.5 py-1 text-[11px] text-snow/75"
+                className="rounded-full border border-hairline bg-panel-2 px-2.5 py-1 text-[11px] text-snow/75"
               >
                 {r}
               </span>

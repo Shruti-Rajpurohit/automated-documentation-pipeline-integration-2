@@ -107,7 +107,7 @@ export default function SettingsPage() {
               pipeline as the dashboard and returns the review session id.
             </p>
             <div className="relative">
-              <pre className="overflow-x-auto rounded-xl border border-hairline bg-[#0a0c10] p-4 font-mono text-[10.5px] leading-[1.6] text-fog">
+              <pre className="overflow-x-auto rounded-xl border border-hairline bg-[var(--app-code-bg)] p-4 font-mono text-[10.5px] leading-[1.6] text-fog">
                 {curl}
               </pre>
               <div className="absolute right-3 top-3">
@@ -125,11 +125,11 @@ export default function SettingsPage() {
               </div>
               <p className="text-[12px] leading-relaxed text-fog">
                 Point a repository webhook at{" "}
-                <code className="rounded bg-white/[0.05] px-1 py-px font-mono text-[10.5px] text-snow/80">
+                <code className="rounded bg-panel-2 px-1 py-px font-mono text-[10.5px] text-snow/80">
                   POST /api/webhooks/github
                 </code>{" "}
                 (push events). The server verifies{" "}
-                <code className="rounded bg-white/[0.05] px-1 py-px font-mono text-[10.5px] text-snow/80">
+                <code className="rounded bg-panel-2 px-1 py-px font-mono text-[10.5px] text-snow/80">
                   X-Hub-Signature-256
                 </code>{" "}
                 against <span className="font-mono text-[10.5px]">GITHUB_WEBHOOK_SECRET</span>,

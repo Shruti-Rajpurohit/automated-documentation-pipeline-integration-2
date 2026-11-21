@@ -253,6 +253,7 @@ export function splitSections(doc: {
   version: number;
   docKind?: string;
 }): DocSection[] {
+  if (isOpenApiSpecPath(doc.path)) return splitOpenApiSections(doc);
   const lines = doc.content.split("\n");
   const marks: { idx: number; level: number; heading: string }[] = [];
   let inFence = false;
@@ -288,6 +289,285 @@ export function splitSections(doc: {
     });
   }
   return sections;
+}
+
+export function isOpenApiSpecPath(path: string): boolean {
+  return /(^|\/)(openapi|swagger)[^/]*\.(ya?ml|json)$/i.test(path);
+}
+
+interface JsonMemberRange {
+  key: string;
+  start: number;
+  valueStart: number;
+  valueEnd: number;
+}
+
+function skipWhitespace(text: string, start: number): number {
+  while (start < text.length && /\s/.test(text[start])) start++;
+  return start;
+}
+
+function jsonValueEnd(text: string, start: number): number {
+  const first = text[start];
+  if (first === "{" || first === "[") {
+    const stack = [first === "{" ? "}" : "]"];
+    let inString = false;
+    let escaped = false;
+    for (let index = start + 1; index < text.length; index++) {
+      const char = text[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') inString = false;
+        continue;
+      }
+      if (char === '"') inString = true;
+      else if (char === "{") stack.push("}");
+      else if (char === "[") stack.push("]");
+      else if (char === "}" || char === "]") {
+        if (stack.pop() !== char) throw new Error("Invalid JSON nesting in OpenAPI document.");
+        if (stack.length === 0) return index + 1;
+      }
+    }
+    throw new Error("Unterminated JSON value in OpenAPI document.");
+  }
+  let end = start;
+  while (end < text.length && text[end] !== "," && text[end] !== "}" && text[end] !== "]") end++;
+  while (end > start && /\s/.test(text[end - 1])) end--;
+  return end;
+}
+
+function jsonObjectMembers(text: string, openBrace: number, closeBrace: number): JsonMemberRange[] {
+  const members: JsonMemberRange[] = [];
+  let cursor = openBrace + 1;
+  while (cursor < closeBrace) {
+    cursor = skipWhitespace(text, cursor);
+    if (text[cursor] === ",") {
+      cursor++;
+      continue;
+    }
+    if (cursor >= closeBrace || text[cursor] === "}") break;
+    if (text[cursor] !== '"') throw new Error("Invalid JSON object key in OpenAPI document.");
+    let keyEnd = cursor + 1;
+    let escaped = false;
+    while (keyEnd < closeBrace) {
+      const char = text[keyEnd];
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') break;
+      keyEnd++;
+    }
+    if (keyEnd >= closeBrace) throw new Error("Unterminated JSON object key in OpenAPI document.");
+    const key = JSON.parse(text.slice(cursor, keyEnd + 1)) as string;
+    const colon = skipWhitespace(text, keyEnd + 1);
+    if (text[colon] !== ":") throw new Error("Missing JSON object colon in OpenAPI document.");
+    const valueStart = skipWhitespace(text, colon + 1);
+    const valueEnd = jsonValueEnd(text, valueStart);
+    members.push({ key, start: cursor, valueStart, valueEnd });
+    cursor = valueEnd;
+  }
+  return members;
+}
+
+function yamlPathIndent(content: string): string {
+  const lines = content.split("\n");
+  const pathsIndex = lines.findIndex((line) => /^paths:\s*(?:#.*)?\r?$/.test(line));
+  if (pathsIndex < 0) return "  ";
+  for (let index = pathsIndex + 1; index < lines.length; index++) {
+    if (/^[A-Za-z0-9_.-]+:(?:[ \t].*)?$/.test(lines[index].replace(/\r$/, ""))) break;
+    const match = /^([ ]+)["']?\/[^:]+["']?:/.exec(lines[index]);
+    if (match) return match[1];
+  }
+  return "  ";
+}
+
+function splitOpenApiSections(doc: {
+  id: string;
+  path: string;
+  title: string;
+  content: string;
+  version: number;
+  docKind?: string;
+}): DocSection[] {
+  const base = {
+    documentId: doc.id,
+    docPath: doc.path,
+    docTitle: doc.title,
+    docKind: docKindOf(doc),
+    docVersion: doc.version,
+  };
+  if (/\.json$/i.test(doc.path)) {
+    let root: unknown;
+    try {
+      root = JSON.parse(doc.content);
+    } catch {
+      return [];
+    }
+    if (!root || typeof root !== "object" || Array.isArray(root)) return [];
+    const rootOpen = doc.content.indexOf("{");
+    const rootEnd = jsonValueEnd(doc.content, rootOpen);
+    const rootClose = rootEnd - 1;
+    const sections: DocSection[] = [];
+    for (const member of jsonObjectMembers(doc.content, rootOpen, rootClose)) {
+      if (member.key !== "paths") {
+        sections.push({
+          ...base,
+          heading: `${member.key}:`,
+          level: 2,
+          body: doc.content.slice(member.start, member.valueEnd),
+        });
+        continue;
+      }
+      const pathsStart = member.valueStart;
+      if (doc.content[pathsStart] !== "{") continue;
+      const pathsEnd = jsonValueEnd(doc.content, pathsStart);
+      const pathMembers = jsonObjectMembers(doc.content, pathsStart, pathsEnd - 1);
+      if (pathMembers.length === 0) {
+        sections.push({
+          ...base,
+          heading: "paths:",
+          level: 2,
+          body: doc.content.slice(member.start, member.valueEnd),
+        });
+      } else {
+        for (const pathMember of pathMembers) {
+          sections.push({
+            ...base,
+            heading: `paths:${pathMember.key}`,
+            level: 3,
+            body: doc.content.slice(pathMember.start, pathMember.valueEnd),
+          });
+        }
+      }
+    }
+    return sections;
+  }
+
+  const lines = doc.content.split("\n");
+  const offsets: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    offsets.push(offset);
+    offset += line.length + 1;
+  }
+  const topLevel: { index: number; key: string }[] = [];
+  lines.forEach((line, index) => {
+    const match = /^([A-Za-z0-9_.-]+):(?:[ \t].*)?$/.exec(line.replace(/\r$/, ""));
+    if (match) topLevel.push({ index, key: match[1] });
+  });
+  const sections: DocSection[] = [];
+  for (let index = 0; index < topLevel.length; index++) {
+    const current = topLevel[index];
+    const endIndex = topLevel[index + 1]?.index ?? lines.length;
+    const endOffset = endIndex < offsets.length ? offsets[endIndex] : doc.content.length;
+    if (current.key !== "paths") {
+      sections.push({
+        ...base,
+        heading: `${current.key}:`,
+        level: 2,
+        body: doc.content.slice(offsets[current.index], endOffset),
+      });
+      continue;
+    }
+    const pathCandidates: { index: number; key: string; indent: string }[] = [];
+    for (let lineIndex = current.index + 1; lineIndex < endIndex; lineIndex++) {
+      const match = /^([ ]+)(["']?\/[^:]+["']?):(?:[ \t].*)?$/.exec(lines[lineIndex].replace(/\r$/, ""));
+      if (match) {
+        const key = match[2].replace(/^(['"])(.*)\1$/, "$2");
+        pathCandidates.push({ index: lineIndex, key, indent: match[1] });
+      }
+    }
+    const directIndent = pathCandidates
+      .map((entry) => entry.indent)
+      .sort((a, b) => a.length - b.length)[0];
+    const pathEntries = pathCandidates.filter((entry) => entry.indent === directIndent);
+    if (pathEntries.length === 0) {
+      sections.push({
+        ...base,
+        heading: "paths:",
+        level: 2,
+        body: doc.content.slice(offsets[current.index], endOffset),
+      });
+      continue;
+    }
+    for (let pathIndex = 0; pathIndex < pathEntries.length; pathIndex++) {
+      const entry = pathEntries[pathIndex];
+      const pathEndLine = pathEntries[pathIndex + 1]?.index ?? endIndex;
+      const pathEndOffset = pathEndLine < offsets.length ? offsets[pathEndLine] : doc.content.length;
+      sections.push({
+        ...base,
+        heading: `paths:${entry.key}`,
+        level: 3,
+        body: doc.content.slice(offsets[entry.index], pathEndOffset),
+      });
+    }
+  }
+  return sections;
+}
+
+/** Insert a new OpenAPI path item into the existing paths map. */
+export function insertOpenApiPath(
+  content: string,
+  docPath: string,
+  heading: string,
+  pathItem: string
+): string {
+  if (!isOpenApiSpecPath(docPath) || !heading.startsWith("paths:")) {
+    return `${content.replace(/\s*$/, "")}\n\n${pathItem.trim()}\n`;
+  }
+  const lineEnding = content.includes("\r\n") ? "\r\n" : "\n";
+  if (!/\.json$/i.test(docPath)) {
+    const lines = content.split("\n");
+    const pathsIndex = lines.findIndex((line) => /^paths:\s*(?:#.*)?\r?$/.test(line));
+    if (pathsIndex < 0) {
+      return `${content.replace(/\s*$/, "")}${lineEnding}paths:${lineEnding}${pathItem.trimEnd()}${lineEnding}`;
+    }
+    let endIndex = pathsIndex + 1;
+    while (endIndex < lines.length && !/^[A-Za-z0-9_.-]+:(?:[ \t].*)?$/.test(lines[endIndex].replace(/\r$/, ""))) {
+      endIndex++;
+    }
+    const offsets: number[] = [];
+    let offset = 0;
+    for (const line of lines) {
+      offsets.push(offset);
+      offset += line.length + 1;
+    }
+    const insertAt = endIndex < offsets.length ? offsets[endIndex] : content.length;
+    const prefix = content.slice(0, insertAt);
+    const suffix = content.slice(insertAt);
+    const separator = prefix.endsWith("\n") ? "" : lineEnding;
+    return `${prefix}${separator}${pathItem.trimEnd()}${lineEnding}${suffix}`;
+  }
+
+  const rootStart = content.indexOf("{");
+  const rootEnd = jsonValueEnd(content, rootStart);
+  const rootMembers = jsonObjectMembers(content, rootStart, rootEnd - 1);
+  const pathsMember = rootMembers.find((member) => member.key === "paths");
+  if (!pathsMember || content[pathsMember.valueStart] !== "{") {
+    const parsedItem = JSON.parse(`{${pathItem}}`) as Record<string, unknown>;
+    const parsedRoot = JSON.parse(content) as Record<string, unknown>;
+    parsedRoot.paths = parsedItem;
+    return JSON.stringify(parsedRoot, null, 2);
+  }
+  const pathsStart = pathsMember.valueStart;
+  const pathsEnd = jsonValueEnd(content, pathsStart);
+  const pathsClose = pathsEnd - 1;
+  const pathMembers = jsonObjectMembers(content, pathsStart, pathsClose);
+  const parentLineStart = content.lastIndexOf("\n", pathsMember.start) + 1;
+  const parentIndent = /^[ \t]*/.exec(content.slice(parentLineStart, pathsMember.start))?.[0] ?? "";
+  const childIndent = pathMembers.length
+    ? /^[ \t]*/.exec(content.slice(content.lastIndexOf("\n", pathMembers[0].start) + 1, pathMembers[0].start))?.[0] ?? `${parentIndent}  `
+    : `${parentIndent}  `;
+  const newMember = pathItem.trim().replace(/,\s*$/, "");
+  JSON.parse(`{${newMember}}`);
+  if (pathMembers.length === 0) {
+    const existingWhitespace = content.slice(pathsStart + 1, pathsClose);
+    const replacement = `${lineEnding}${childIndent}${newMember}${lineEnding}${parentIndent}`;
+    return `${content.slice(0, pathsStart + 1)}${existingWhitespace.trim() ? existingWhitespace : ""}${replacement}${content.slice(pathsClose)}`;
+  }
+  const last = pathMembers[pathMembers.length - 1];
+  const trailingWhitespace = content.slice(last.valueEnd, pathsClose);
+  return `${content.slice(0, last.valueEnd)},${lineEnding}${childIndent}${newMember}${trailingWhitespace}${content.slice(pathsClose)}`;
 }
 
 const camelLast = (v: string): string | null => {
@@ -328,7 +608,8 @@ const matchTokens = (s: Signal): { t: string; w: number }[] => {
 const escapeRe = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function documentKind(path: string): DocumentKind {
-  if (/(^|\/)(api|reference|openapi)(\/|[-_.]|$)/i.test(path)) return "api";
+  if (/(^|\/)(openapi|swagger)[^/]*\.(ya?ml|json)$/i.test(path) ||
+      /(^|\/)(api|reference|openapi)(\/|[-_.]|$)/i.test(path)) return "api";
   if (/(^|\/)(developer|setup|sdk|contributing)(\/|[-_.]|$)/i.test(path)) return "developer";
   if (/(^|\/)(user|guide|tutorial)(\/|[-_.]|$)/i.test(path)) return "user";
   if (/(^|\/)(blog|changelog|release|releases)(\/|[-_.]|$)/i.test(path)) return "blog";
@@ -717,10 +998,42 @@ export function validateProposal(
       if (allowedSections && !allowedSections.some((s) => s.docPath === e.docPath)) {
         return `New section target ${e.docPath} was not retrieved for this run.`;
       }
-      const heading = new RegExp(`^#{1,4}\\s+${escapeRe(e.sectionHeading)}\\s*$`, "m");
-      if (heading.test(doc.content)) return `Section ${e.sectionHeading} already exists in ${e.docPath}.`;
-      if (!new RegExp(`^#{1,4}\\s+${escapeRe(e.sectionHeading)}\\s*(?:\\r?\\n|$)`).test(e.after)) {
-        return `Create edit for ${e.docPath} must start with its new section heading.`;
+      if (isOpenApiSpecPath(doc.path)) {
+        const document = {
+          id: "",
+          path: doc.path,
+          title: "",
+          content: doc.content,
+          version: 0,
+        };
+        if (splitSections(document).some((section) => section.heading === e.sectionHeading)) {
+          return `Section ${e.sectionHeading} already exists in ${e.docPath}.`;
+        }
+        try {
+          if (/\.json$/i.test(doc.path)) {
+            const fragment = JSON.parse(`{${e.after}}`) as Record<string, unknown>;
+            const route = e.sectionHeading.startsWith("paths:")
+              ? e.sectionHeading.slice("paths:".length)
+              : e.sectionHeading.replace(/:$/, "");
+            if (!(route in fragment)) throw new Error("new JSON section key does not match its heading");
+          } else {
+            const route = e.sectionHeading.startsWith("paths:")
+              ? e.sectionHeading.slice("paths:".length)
+              : e.sectionHeading.replace(/:$/, "");
+            const keyPattern = e.sectionHeading.startsWith("paths:")
+              ? new RegExp(`^${escapeRe(yamlPathIndent(doc.content))}["']?${escapeRe(route)}["']?:`, "m")
+              : new RegExp(`^${escapeRe(route)}:`, "m");
+            if (!keyPattern.test(e.after)) throw new Error("new YAML section key does not match its heading");
+          }
+        } catch {
+          return `Create edit for ${e.docPath} must contain a valid OpenAPI YAML/JSON entry matching ${e.sectionHeading}.`;
+        }
+      } else {
+        const heading = new RegExp(`^#{1,4}\\s+${escapeRe(e.sectionHeading)}\\s*$`, "m");
+        if (heading.test(doc.content)) return `Section ${e.sectionHeading} already exists in ${e.docPath}.`;
+        if (!new RegExp(`^#{1,4}\\s+${escapeRe(e.sectionHeading)}\\s*(?:\\r?\\n|$)`).test(e.after)) {
+          return `Create edit for ${e.docPath} must start with its new section heading.`;
+        }
       }
     } else {
       if (allowedSections) {
@@ -736,7 +1049,30 @@ export function validateProposal(
       // Uniqueness: replacing a repeated fragment would hit an arbitrary match.
       if (doc.content.split(e.before).length - 1 !== 1)
         return `Edit target in ${e.docPath} is not unique in the document.`;
-      if (e.action === "append" && !e.after.startsWith(e.before))
+      if (isOpenApiSpecPath(doc.path) && /\.json$/i.test(doc.path)) {
+        try {
+          const fragment = JSON.parse(`{${e.after}}`) as Record<string, unknown>;
+          const expectedKey = e.sectionHeading.startsWith("paths:")
+            ? e.sectionHeading.slice("paths:".length)
+            : e.sectionHeading.replace(/:$/, "");
+          if (!(expectedKey in fragment)) throw new Error("section key mismatch");
+        } catch {
+          return `Edit in ${e.docPath} must remain a valid JSON property.`;
+        }
+      } else if (isOpenApiSpecPath(doc.path)) {
+        const expectedKey = e.sectionHeading.startsWith("paths:")
+          ? e.sectionHeading.slice("paths:".length)
+          : e.sectionHeading.replace(/:$/, "");
+        const keyPattern = e.sectionHeading.startsWith("paths:")
+          ? new RegExp(`^${escapeRe(yamlPathIndent(doc.content))}["']?${escapeRe(expectedKey)}["']?:`, "m")
+          : new RegExp(`^${escapeRe(expectedKey)}:`, "m");
+        if (!keyPattern.test(e.after)) {
+          return `Edit in ${e.docPath} must preserve the YAML key for ${e.sectionHeading}.`;
+        }
+      }
+      if (e.action === "append" &&
+          !(isOpenApiSpecPath(doc.path) && /\.json$/i.test(doc.path)) &&
+          !e.after.startsWith(e.before))
         return `Append edit in ${e.docPath} must preserve the original section text at the start.`;
     }
     if (e.evidence.length === 0)

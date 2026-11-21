@@ -147,7 +147,7 @@ export function ProductManager({ products }: { products: ManagedProduct[] }) {
             <button
               key={product.id}
               onClick={() => choose(product.id)}
-              className={`w-full rounded-lg px-3 py-2 text-left text-[13px] ${selectedId === product.id ? "bg-white/[0.08] text-snow" : "text-fog hover:bg-white/[0.04]"}`}
+              className={`w-full rounded-lg px-3 py-2 text-left text-[13px] ${selectedId === product.id ? "bg-panel-2 text-snow" : "text-fog hover:bg-panel-2"}`}
             >
               {product.name}
             </button>

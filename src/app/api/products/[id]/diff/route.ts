@@ -27,8 +27,8 @@ function githubRepository(value: string) {
   if (parts.length < 2) throw new Error("Source GitHub URL must include an owner and repository.");
   if (!process.env.GITHUB_API_BASE && url.hostname !== "github.com") throw new Error("Set GITHUB_API_BASE for GitHub Enterprise.");
   return {
-    owner: parts.at(-2)!,
-    name: parts.at(-1)!,
+    owner: parts[0],
+    name: parts[1].replace(/\.git$/i, ""),
     api: process.env.GITHUB_API_BASE?.replace(/\/+$/, "") || "https://api.github.com",
   };
 }

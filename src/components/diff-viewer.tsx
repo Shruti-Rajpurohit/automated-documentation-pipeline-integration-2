@@ -35,7 +35,7 @@ export function DiffViewer({ before, after }: { before: string; after: string })
   const removed = rows.filter((r) => r.kind === "del").length;
 
   return (
-    <div className="overflow-hidden rounded-xl border border-hairline bg-[#0a0c10]">
+    <div className="overflow-hidden rounded-xl border border-hairline bg-[var(--app-code-bg)]">
       <div className="flex items-center gap-3 border-b border-hairline px-4 py-2">
         <span className="font-mono text-[10.5px] text-fog">
           <span className="text-mint">+{added}</span>
@@ -51,14 +51,14 @@ export function DiffViewer({ before, after }: { before: string; after: string })
           <tbody>
             {rows.map((r, i) => (
               <tr key={i} className={r.kind === "add" ? "diff-add" : r.kind === "del" ? "diff-del" : ""}>
-                <td className="w-10 select-none pr-2 text-right align-top text-[10px] text-white/25">
+                <td className="w-10 select-none pr-2 text-right align-top text-[10px] text-fog/50">
                   {r.oldN ?? ""}
                 </td>
-                <td className="w-10 select-none pr-2 text-right align-top text-[10px] text-white/25">
+                <td className="w-10 select-none pr-2 text-right align-top text-[10px] text-fog/50">
                   {r.newN ?? ""}
                 </td>
                 <td className="w-5 select-none pl-1 align-top">
-                  <span className={r.kind === "add" ? "text-mint" : r.kind === "del" ? "text-coral" : "text-white/20"}>
+                  <span className={r.kind === "add" ? "text-mint" : r.kind === "del" ? "text-coral" : "text-fog/50"}>
                     {r.kind === "add" ? "+" : r.kind === "del" ? "−" : " "}
                   </span>
                 </td>

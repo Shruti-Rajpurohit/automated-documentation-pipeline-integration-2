@@ -98,7 +98,7 @@ export function ActiveJobs() {
           <Link
             key={job.id}
             href={`/sessions/${job.sessionId}`}
-            className="flex items-center justify-between gap-3 px-5 py-3 text-[12px] text-mint hover:bg-white/[0.02]"
+            className="flex items-center justify-between gap-3 px-5 py-3 text-[12px] text-mint hover:bg-panel-2"
           >
             <span>{job.productName} run completed · Open review session</span>
             <ArrowUpRight size={13} />

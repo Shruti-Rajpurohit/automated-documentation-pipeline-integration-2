@@ -36,7 +36,7 @@ export const STATUS: Record<
   },
   NO_UPDATE: {
     label: "No update",
-    classes: "bg-white/[0.05] text-fog border-hairline-2",
+    classes: "bg-panel-2 text-fog border-hairline-2",
     dot: "bg-fog",
   },
   NEEDS_INVESTIGATION: {

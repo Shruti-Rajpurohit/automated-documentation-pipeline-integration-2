@@ -1,12 +1,13 @@
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 
 const DOC_EXTENSIONS = new Set([".md", ".mdx", ".rst", ".adoc"]);
+const OPENAPI_FILE = /(^|\/)(openapi|swagger)[^/]*\.(ya?ml|json)$/i;
 
 export type DocumentKind = "api" | "developer" | "user" | "blog" | "other";
 
 export function classifyDocumentKind(path: string): DocumentKind {
   const value = path.toLowerCase();
-  if (/(^|\/)(api|reference|openapi)(\/|[-_.]|$)/.test(value)) return "api";
+  if (OPENAPI_FILE.test(path) || /(^|\/)(api|reference|openapi)(\/|[-_.]|$)/.test(value)) return "api";
   if (/(^|\/)(developer|setup|sdk|contributing)(\/|[-_.]|$)/.test(value)) return "developer";
   if (/(^|\/)(user|guide|tutorial)(\/|[-_.]|$)/.test(value)) return "user";
   if (/(^|\/)(blog|changelog|release|releases)(\/|[-_.]|$)/.test(value)) return "blog";
@@ -15,7 +16,7 @@ export function classifyDocumentKind(path: string): DocumentKind {
 
 export function isDocumentationFile(path: string): boolean {
   const extension = path.slice(path.lastIndexOf(".")).toLowerCase();
-  return DOC_EXTENSIONS.has(extension);
+  return DOC_EXTENSIONS.has(extension) || OPENAPI_FILE.test(path);
 }
 
 export function documentTitle(path: string, content: string): string {

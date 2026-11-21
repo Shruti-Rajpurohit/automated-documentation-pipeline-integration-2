@@ -109,7 +109,7 @@ export default async function ActivityPage() {
                     {detailChips(r.detail).map((c) => (
                       <span
                         key={c}
-                        className="rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-fog"
+                        className="rounded bg-panel-2 px-1.5 py-0.5 font-mono text-[10px] text-fog"
                       >
                         {c}
                       </span>

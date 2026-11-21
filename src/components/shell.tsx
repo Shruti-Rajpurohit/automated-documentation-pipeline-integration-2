@@ -11,12 +11,16 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   BookOpen,
+  Menu,
   History,
   LayoutDashboard,
+  Moon,
   Package,
   Rocket,
   Settings2,
   ShieldCheck,
+  Sun,
+  X,
 } from "lucide-react";
 import { cx } from "@/lib/time";
 
@@ -69,11 +73,11 @@ function Logo() {
   return (
     <div className="flex items-center gap-2.5">
       <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden>
-        <rect x="1" y="1" width="24" height="24" rx="6" fill="#0d0f14" stroke="rgba(255,255,255,0.14)" />
-        <path d="M8 8.5h6.2L18 12.3v.2" stroke="#5eeaa0" strokeWidth="1.6" strokeLinecap="round" fill="none" />
-        <path d="M18 12.5v3.2c0 1-.8 1.8-1.8 1.8H8" stroke="rgba(255,255,255,0.45)" strokeWidth="1.4" strokeLinecap="round" fill="none" />
-        <circle cx="8" cy="17.5" r="1.4" fill="#5eeaa0" />
-        <circle cx="8" cy="8.5" r="1.4" fill="#e9ebf1" />
+        <rect x="1" y="1" width="24" height="24" rx="6" fill="var(--color-panel)" stroke="var(--color-hairline-2)" />
+        <path d="M8 8.5h6.2L18 12.3v.2" stroke="var(--color-mint)" strokeWidth="1.6" strokeLinecap="round" fill="none" />
+        <path d="M18 12.5v3.2c0 1-.8 1.8-1.8 1.8H8" stroke="var(--color-fog)" strokeWidth="1.4" strokeLinecap="round" fill="none" />
+        <circle cx="8" cy="17.5" r="1.4" fill="var(--color-mint)" />
+        <circle cx="8" cy="8.5" r="1.4" fill="var(--color-snow)" />
       </svg>
       <div className="leading-tight">
         <div className="text-[13.5px] font-semibold tracking-tight text-snow">Docline</div>
@@ -97,6 +101,29 @@ export function Shell({
   const [demoUsers, setDemoUsers] = useState<IdentityUser[]>([]);
   const [mode, setMode] = useState<"demo" | "sso">("demo");
   const [loading, setLoading] = useState(true);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    const savedTheme = window.localStorage.getItem("docline-theme");
+    const initialTheme = savedTheme === "light" || savedTheme === "dark"
+      ? savedTheme
+      : "dark";
+    document.documentElement.dataset.theme = initialTheme;
+  }, []);
+
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileNavOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, []);
+
+  function toggleTheme() {
+    const nextTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = nextTheme;
+    window.localStorage.setItem("docline-theme", nextTheme);
+  }
 
   // Identity comes from the server-issued HttpOnly session cookie — the
   // browser cannot mint or escalate a role; it can only ask to be signed in
@@ -140,11 +167,32 @@ export function Shell({
   return (
     <RoleContext.Provider value={{ actor, role, demoUsers, mode, loading, signIn, signOut }}>
       <div className="min-h-screen bg-ink">
-        <aside className="fixed inset-y-0 left-0 z-30 flex w-[228px] flex-col border-r border-hairline bg-panel">
+        {mobileNavOpen && (
+          <button
+            type="button"
+            aria-label="Close navigation menu"
+            onClick={() => setMobileNavOpen(false)}
+            className="fixed inset-0 z-30 bg-black/55 backdrop-blur-[2px] lg:hidden"
+          />
+        )}
+        <aside id="primary-navigation" className={cx(
+          "fixed inset-y-0 left-0 z-40 flex w-[280px] flex-col overflow-y-auto border-r border-hairline bg-panel transition-transform duration-200 lg:w-[228px] lg:translate-x-0",
+          mobileNavOpen ? "translate-x-0" : "-translate-x-full"
+        )}>
           <div className="px-4 pt-5 pb-4 border-b border-hairline">
-            <Logo />
+            <div className="flex items-center justify-between">
+              <Logo />
+              <button
+                type="button"
+                aria-label="Close navigation menu"
+                onClick={() => setMobileNavOpen(false)}
+                className="rounded-lg p-2 text-fog hover:bg-panel-2 hover:text-snow lg:hidden"
+              >
+                <X size={17} />
+              </button>
+            </div>
           </div>
-          <nav className="flex-1 space-y-0.5 px-2.5 py-3">
+          <nav aria-label="Primary navigation" className="flex-1 space-y-0.5 px-2.5 py-3">
             {NAV.map((item) => {
               const active =
                 item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
@@ -153,11 +201,12 @@ export function Shell({
                 <Link
                   key={item.href}
                   href={item.href}
+                  onClick={() => setMobileNavOpen(false)}
                   className={cx(
                     "group flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-[13px] transition-colors",
                     active
-                      ? "bg-white/[0.06] text-snow"
-                      : "text-fog hover:bg-white/[0.03] hover:text-snow/90"
+                      ? "bg-panel-2 text-snow"
+                      : "text-fog hover:bg-panel-2 hover:text-snow/90"
                   )}
                 >
                   <item.icon
@@ -177,6 +226,16 @@ export function Shell({
           </nav>
 
           <div className="border-t border-hairline p-3">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="mb-3 flex w-full items-center gap-2 rounded-lg border border-hairline px-2.5 py-2 text-left text-[12px] text-fog transition-colors hover:border-hairline-2 hover:bg-panel-2 hover:text-snow"
+              aria-label="Toggle light and dark theme"
+            >
+              <span className="theme-icon-light-mode"><Sun size={14} /></span>
+              <span className="theme-icon-dark-mode"><Moon size={14} /></span>
+              <span>Toggle theme</span>
+            </button>
             <div className="mb-2 flex items-center gap-1.5 px-1">
               <ShieldCheck size={12} className="text-fog" />
               <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-fog">
@@ -197,7 +256,7 @@ export function Shell({
                     className={cx(
                       "flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors",
                       active
-                        ? "bg-white/[0.07] text-snow"
+                        ? "bg-panel text-snow"
                         : "text-fog hover:text-snow/80",
                       (mode === "sso" || !user) && "cursor-not-allowed opacity-60"
                     )}
@@ -230,10 +289,32 @@ export function Shell({
           </div>
         </aside>
 
-        <div className="relative pl-[228px]">
+        <div className="relative min-w-0 lg:pl-[228px]">
+          <header className="sticky top-0 z-20 flex items-center justify-between border-b border-hairline bg-panel/95 px-4 py-2.5 backdrop-blur sm:px-6 lg:hidden">
+            <button
+              type="button"
+              aria-label="Open navigation menu"
+              aria-controls="primary-navigation"
+              aria-expanded={mobileNavOpen}
+              onClick={() => setMobileNavOpen(true)}
+              className="rounded-lg border border-hairline p-2 text-snow hover:bg-panel-2"
+            >
+              <Menu size={17} />
+            </button>
+            <Logo />
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label="Toggle light and dark theme"
+              className="rounded-lg border border-hairline p-2 text-fog hover:bg-panel-2 hover:text-snow"
+            >
+              <span className="theme-icon-light-mode"><Sun size={14} /></span>
+              <span className="theme-icon-dark-mode"><Moon size={14} /></span>
+            </button>
+          </header>
           <div className="dotgrid pointer-events-none absolute inset-x-0 top-0 h-[420px]" />
           <div className="glow-mint pointer-events-none absolute inset-x-0 top-0 h-[340px]" />
-          <main className="relative mx-auto min-h-screen max-w-[1180px] px-8 pb-24 pt-8">
+          <main className="relative mx-auto min-h-screen max-w-[1180px] px-4 pb-24 pt-5 sm:px-6 lg:px-8 lg:pt-8">
             {children}
           </main>
         </div>

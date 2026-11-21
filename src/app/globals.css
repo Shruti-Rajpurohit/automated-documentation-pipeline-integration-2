@@ -1,18 +1,78 @@
 @import "tailwindcss";
 
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --app-ink: #08090c;
+  --app-panel: #0d0f14;
+  --app-panel-2: #11141b;
+  --app-hairline: rgba(255, 255, 255, 0.07);
+  --app-hairline-2: rgba(255, 255, 255, 0.12);
+  --app-fog: #8b91a0;
+  --app-snow: #e9ebf1;
+  --app-mint: #5eeaa0;
+  --app-mint-dim: rgba(94, 234, 160, 0.12);
+  --app-overlay: rgba(255, 255, 255, 0.06);
+  --app-dot: rgba(255, 255, 255, 0.05);
+  --app-card-top: rgba(255, 255, 255, 0.025);
+  --app-card-bottom: rgba(255, 255, 255, 0.008);
+  --app-prose-strong: #d8dbe3;
+  --app-prose: #a9aebc;
+  --app-code-bg: #0a0c10;
+  --app-code-text: #bfe9d2;
+  --app-diff-add-bg: rgba(94, 234, 160, 0.08);
+  --app-diff-add-text: #a9f3c8;
+  --app-diff-del-bg: rgba(242, 113, 138, 0.09);
+  --app-diff-del-text: #f4a9ba;
+  --app-diff-context: #767d8d;
+  --app-selection-text: #eafff2;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --app-ink: #f3f6f7;
+  --app-panel: #ffffff;
+  --app-panel-2: #eaf0f1;
+  --app-hairline: rgba(24, 39, 49, 0.12);
+  --app-hairline-2: rgba(24, 39, 49, 0.2);
+  --app-fog: #586874;
+  --app-snow: #17252d;
+  --app-mint: #137347;
+  --app-mint-dim: rgba(19, 115, 71, 0.12);
+  --app-overlay: rgba(24, 39, 49, 0.07);
+  --app-dot: rgba(24, 39, 49, 0.08);
+  --app-card-top: rgba(255, 255, 255, 0.95);
+  --app-card-bottom: rgba(250, 252, 252, 0.98);
+  --app-prose-strong: #263a44;
+  --app-prose: #435761;
+  --app-code-bg: #e8eff0;
+  --app-code-text: #274c3a;
+  --app-diff-add-bg: rgba(19, 115, 71, 0.12);
+  --app-diff-add-text: #145c3d;
+  --app-diff-del-bg: rgba(190, 43, 74, 0.11);
+  --app-diff-del-text: #8e2940;
+  --app-diff-context: #657681;
+  --app-selection-text: #f3fff8;
+}
+
+[data-theme="dark"] .theme-icon-dark-mode,
+[data-theme="light"] .theme-icon-light-mode {
+  display: none;
+}
+
 @theme {
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-jbmono), ui-monospace, "SF Mono", monospace;
 
-  --color-ink: #08090c;
-  --color-panel: #0d0f14;
-  --color-panel-2: #11141b;
-  --color-hairline: rgba(255, 255, 255, 0.07);
-  --color-hairline-2: rgba(255, 255, 255, 0.12);
-  --color-fog: #8b91a0;
-  --color-snow: #e9ebf1;
-  --color-mint: #5eeaa0;
-  --color-mint-dim: rgba(94, 234, 160, 0.12);
+  --color-ink: var(--app-ink);
+  --color-panel: var(--app-panel);
+  --color-panel-2: var(--app-panel-2);
+  --color-hairline: var(--app-hairline);
+  --color-hairline-2: var(--app-hairline-2);
+  --color-fog: var(--app-fog);
+  --color-snow: var(--app-snow);
+  --color-mint: var(--app-mint);
+  --color-mint-dim: var(--app-mint-dim);
   --color-amberish: #f2bf6a;
   --color-coral: #f2718a;
   --color-sky: #6ea8fe;
@@ -25,21 +85,22 @@ body {
   color: var(--color-snow);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  min-width: 320px;
 }
 
 ::selection {
   background: rgba(94, 234, 160, 0.25);
-  color: #eafff2;
+  color: var(--app-selection-text);
 }
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-color: var(--color-hairline-2) transparent;
 }
 
 /* dotted blueprint backdrop */
 .dotgrid {
-  background-image: radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-image: radial-gradient(var(--app-dot) 1px, transparent 1px);
   background-size: 26px 26px;
   mask-image: linear-gradient(to bottom, black, transparent 72%);
 }
@@ -53,7 +114,7 @@ body {
 }
 
 .card {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0.008));
+  background: linear-gradient(180deg, var(--app-card-top), var(--app-card-bottom));
   border: 1px solid var(--color-hairline);
   border-radius: 14px;
 }
@@ -63,7 +124,7 @@ body {
 }
 .card-hover:hover {
   border-color: var(--color-hairline-2);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.012));
+  background: linear-gradient(180deg, var(--app-overlay), var(--app-card-bottom));
 }
 
 .kicker {
@@ -103,15 +164,15 @@ body {
 
 /* diff rendering */
 .diff-add {
-  background: rgba(94, 234, 160, 0.08);
-  color: #a9f3c8;
+  background: var(--app-diff-add-bg);
+  color: var(--app-diff-add-text);
 }
 .diff-del {
-  background: rgba(242, 113, 138, 0.09);
-  color: #f4a9ba;
+  background: var(--app-diff-del-bg);
+  color: var(--app-diff-del-text);
 }
 .diff-ctx {
-  color: #767d8d;
+  color: var(--app-diff-context);
 }
 
 /* prose for rendered docs */
@@ -126,31 +187,31 @@ body {
   font-weight: 620;
   letter-spacing: -0.01em;
   margin: 1.8rem 0 0.6rem;
-  color: #d8dbe3;
+  color: var(--app-prose-strong);
 }
 .md h3 {
   font-size: 0.98rem;
   font-weight: 610;
   margin: 1.4rem 0 0.5rem;
-  color: #c9cdd9;
+  color: var(--app-prose-strong);
 }
 .md p {
   margin: 0.65rem 0;
-  color: #a9aebc;
+  color: var(--app-prose);
   line-height: 1.65;
   font-size: 0.925rem;
 }
 .md code {
   font-family: var(--font-mono);
   font-size: 0.8em;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--app-overlay);
   border: 1px solid var(--color-hairline);
   border-radius: 5px;
   padding: 0.1em 0.35em;
-  color: #cdeeda;
+  color: var(--app-code-text);
 }
 .md pre {
-  background: #0a0c10;
+  background: var(--app-code-bg);
   border: 1px solid var(--color-hairline);
   border-radius: 10px;
   padding: 0.9rem 1rem;
@@ -161,7 +222,7 @@ body {
   background: none;
   border: none;
   padding: 0;
-  color: #bfe9d2;
+  color: var(--app-code-text);
   font-size: 0.8rem;
   line-height: 1.6;
 }
@@ -171,7 +232,7 @@ body {
   list-style: none;
 }
 .md ul li {
-  color: #a9aebc;
+  color: var(--app-prose);
   font-size: 0.925rem;
   line-height: 1.6;
   margin: 0.3rem 0;
@@ -207,7 +268,7 @@ body {
 .md td {
   padding: 0.5rem 0.7rem;
   border-bottom: 1px solid var(--color-hairline);
-  color: #a9aebc;
+  color: var(--app-prose);
 }
 
 @keyframes flowdash {

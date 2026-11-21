@@ -145,6 +145,7 @@ export function ReviewConsole({
       }
       setDrafts((d) => ({ ...d, [editId]: editBuffer }));
       setEditing(null);
+      router.refresh();
     } catch {
       setError("Network error. Try again.");
     } finally {
@@ -173,7 +174,9 @@ export function ReviewConsole({
   }
 
   const status = session.status;
-  const canEdit = (role === "WRITER" || role === "REVIEWER" || role === "APPROVER") && status === "AWAITING_REVIEW";
+  const canEdit =
+    (role === "WRITER" || role === "REVIEWER" || role === "APPROVER") &&
+    (status === "AWAITING_REVIEW" || status === "APPROVED");
 
   return (
     <div>
@@ -206,7 +209,7 @@ export function ReviewConsole({
             <span className="rounded-md border border-hairline bg-panel px-2 py-0.5">
               {session.model}
             </span>
-            <span className="text-white/35">{relativeTime(session.createdAt)}</span>
+            <span className="text-fog/70">{relativeTime(session.createdAt)}</span>
           </div>
         </div>
 
@@ -344,25 +347,28 @@ export function ReviewConsole({
                   <span className="rounded-full border border-hairline px-2 py-px text-[10.5px] text-fog">
                     {edit.action} · § {edit.sectionHeading}
                   </span>
-                  <span className="ml-auto flex items-center gap-1.5 font-mono text-[10px] text-fog">
-                    {edit.evidence.map((ev) => (
-                      <span key={ev} className="rounded bg-white/[0.05] px-1.5 py-0.5">
-                        {ev}
-                      </span>
-                    ))}
-                    <span className="rounded bg-white/[0.05] px-1.5 py-0.5">doc v{edit.docVersion} @draft</span>
-                  </span>
                   {canEdit && !isEditing && (
                     <button
                       onClick={() => {
                         setEditing(edit.id);
                         setEditBuffer(drafts[edit.id] ?? edit.after);
                       }}
-                      className="inline-flex items-center gap-1 rounded-md border border-hairline px-2 py-1 text-[11px] text-fog transition-colors hover:border-hairline-2 hover:text-snow"
+                      className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-mint/35 bg-mint-dim/70 px-3 py-1.5 text-[11px] font-semibold text-mint transition-colors hover:border-mint/60 hover:bg-mint/20"
                     >
-                      <Pencil size={11} /> Edit draft
+                      <Pencil size={12} /> Edit draft
                     </button>
                   )}
+                  <span className={cx(
+                    "flex items-center gap-1.5 font-mono text-[10px] text-fog",
+                    canEdit && !isEditing ? "basis-full overflow-x-auto lg:basis-auto lg:ml-auto" : "ml-auto"
+                  )}>
+                    {edit.evidence.map((ev) => (
+                      <span key={ev} className="rounded bg-panel-2 px-1.5 py-0.5">
+                        {ev}
+                      </span>
+                    ))}
+                    <span className="rounded bg-panel-2 px-1.5 py-0.5">doc v{edit.docVersion} @draft</span>
+                  </span>
                 </header>
 
                 {isEditing ? (
@@ -413,10 +419,10 @@ export function ReviewConsole({
               </p>
             )}
             <div className="mt-3 flex items-center gap-2 border-t border-hairline pt-3 font-mono text-[10.5px] text-fog">
-              <span className="rounded bg-white/[0.05] px-1.5 py-0.5">
+              <span className="rounded bg-panel-2 px-1.5 py-0.5">
                 {session.llm ? `llm · ${session.provider}` : "local engine"}
               </span>
-              <span className="rounded bg-white/[0.05] px-1.5 py-0.5">evidence-linked</span>
+              <span className="rounded bg-panel-2 px-1.5 py-0.5">evidence-linked</span>
             </div>
           </div>
 

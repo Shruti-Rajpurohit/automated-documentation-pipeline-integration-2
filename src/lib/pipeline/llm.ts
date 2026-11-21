@@ -1,6 +1,7 @@
 import {
   buildProposal,
   extractSignals,
+  isOpenApiSpecPath,
   parseDiff,
   validateProposal,
   type DocSection,
@@ -92,6 +93,46 @@ function startsWithMarkdownHeading(content: string): boolean {
   return /^#{1,4}\s+\S.*(?:\r?\n|$)/.test(content);
 }
 
+function userGuideCodeLeak(content: string): boolean {
+  return /\$\{[^}]+\}/.test(content) ||
+    /\B\/api\/[a-z0-9/_-]+/i.test(content) ||
+    /\b[A-Z]{2,}_[A-Z0-9_]{2,}\b/.test(content);
+}
+
+function documentKind(doc: DocLike, input: LLMInput): DocKind {
+  const sectionKind = input.sections.find((section) => section.docPath === doc.path)?.docKind;
+  if (sectionKind) return sectionKind;
+  if (DOC_KINDS.includes(doc.docKind as DocKind)) return doc.docKind as DocKind;
+  if (/(^|\/)(user|guide|tutorial)(\/|[-_.]|$)/i.test(doc.path)) return "user";
+  if (/(^|\/)(api|reference|openapi|swagger)(\/|[-_.]|$)/i.test(doc.path)) return "api";
+  if (/(^|\/)(developer|setup|sdk|contributing)(\/|[-_.]|$)/i.test(doc.path)) return "developer";
+  if (/(^|\/)(blog|changelog|release|releases)(\/|[-_.]|$)/i.test(doc.path)) return "blog";
+  return "other";
+}
+
+function appendJsonOpenApiSection(before: string, addition: string): string {
+  const current = JSON.parse(`{${before}}`) as Record<string, unknown>;
+  const key = Object.keys(current)[0];
+  if (!key || !current[key] || typeof current[key] !== "object" || Array.isArray(current[key])) {
+    throw new Error("JSON OpenAPI append requires an object-valued section.");
+  }
+  const incoming = addition.trim().startsWith("{")
+    ? JSON.parse(addition) as Record<string, unknown>
+    : JSON.parse(`{${addition}}`) as Record<string, unknown>;
+  const value = current[key] as Record<string, unknown>;
+  const serialized = JSON.stringify({ [key]: { ...value, ...incoming } }, null, 2);
+  return serialized.slice(1, -1).trim();
+}
+
+function replaceYamlOpenApiSection(before: string, content: string): string {
+  return content + (before.endsWith("\n") && !content.endsWith("\n") ? "\n" : "");
+}
+
+function appendYamlOpenApiSection(before: string, addition: string): string {
+  const appended = `${before}${before.endsWith("\n") ? "" : "\n"}${addition}`;
+  return before.endsWith("\n") && !appended.endsWith("\n") ? `${appended}\n` : appended;
+}
+
 function proposalFromOutput(
   input: LLMInput,
   provider: "openrouter" | "ollama",
@@ -137,6 +178,13 @@ function proposalFromOutput(
     }
     const doc = input.docs.find((item) => item.path === edit.docPath);
     if (!doc) return rejected(provider, `unknown_document: ${edit.docPath}`);
+    const docKind = documentKind(doc, input);
+    if (docKind === "user" && userGuideCodeLeak(edit.content)) {
+      return rejected(
+        provider,
+        'user_guide_code_leak: rewrite in plain end-user English without JS variables, template literals (${...}), or /api/ routes'
+      );
+    }
     const action = edit.action ?? "append";
     if (action !== "replace" && action !== "append" && action !== "create") {
       return rejected(provider, `invalid_action: ${String(action)}`);
@@ -149,7 +197,10 @@ function proposalFromOutput(
     if (action !== "create" && !section) {
       return rejected(provider, `unmatched_section: ${edit.docPath} / ${edit.sectionHeading}`);
     }
-    const content = edit.content.trim();
+    const openApi = isOpenApiSpecPath(doc.path);
+    const content = openApi && !/\.json$/i.test(doc.path)
+      ? edit.content.trimEnd()
+      : edit.content.trim();
     if (
       action === "replace" &&
       section!.body.length > 300 &&
@@ -160,13 +211,33 @@ function proposalFromOutput(
         "replace_too_destructive: replace must preserve unchanged steps, screenshots, and sub-headings — use append or return the full updated section"
       );
     }
-    const titleLine = section ? headingLine(section) : `## ${edit.sectionHeading}`;
     const before = action === "create" ? "" : section!.body;
-    const after = action === "replace"
-      ? (startsWithHeading(content, edit.sectionHeading) ? content : `${titleLine}\n\n${content}`)
-      : action === "append"
-        ? `${before}\n\n${content}`
-        : (startsWithMarkdownHeading(content) ? content : `## ${edit.sectionHeading}\n\n${content}`);
+    let after: string;
+    try {
+      if (openApi) {
+        after = action === "append"
+          ? /\.json$/i.test(doc.path)
+            ? appendJsonOpenApiSection(before, content)
+            : appendYamlOpenApiSection(before, content)
+          : /\.json$/i.test(doc.path)
+            ? content
+            : action === "replace"
+              ? replaceYamlOpenApiSection(before, content)
+              : content;
+      } else {
+        const titleLine = section ? headingLine(section) : `## ${edit.sectionHeading}`;
+        after = action === "replace"
+          ? (startsWithHeading(content, edit.sectionHeading) ? content : `${titleLine}\n\n${content}`)
+          : action === "append"
+            ? `${before}\n\n${content}`
+            : (startsWithMarkdownHeading(content) ? content : `## ${edit.sectionHeading}\n\n${content}`);
+      }
+    } catch (error) {
+      return rejected(
+        provider,
+        `invalid_openapi_edit: ${error instanceof Error ? error.message : "invalid YAML/JSON section"}`
+      );
+    }
     edits.push({
       action,
       documentId: doc.id,
@@ -432,6 +503,7 @@ function documentContexts(input: LLMInput, report: ImpactReport): DocumentContex
 function writerSystemPrompt(input: LLMInput, report: ImpactReport, docPath: string): string {
   const group = input.sections[0];
   const kinds = report.affected_kinds.join(", ") || "none";
+  const openApi = isOpenApiSpecPath(docPath);
   return [
     "You are Docline's Documentation Writer. Produce minimal, accurate reviewable documentation patches.",
     `House voice for ${input.productName}: ${input.tone.voice}.`,
@@ -441,10 +513,17 @@ function writerSystemPrompt(input: LLMInput, report: ImpactReport, docPath: stri
     `Stage 1 affected_kinds: ${kinds}. Stage 1 documentation_gaps: ${JSON.stringify(report.documentation_gaps)}.`,
     'Return ONLY this JSON schema: {"impactStatement": string, "uncertainties": string[], "testsToRun": string[], "edits": [{"action": "replace"|"append"|"create", "docPath": string, "sectionHeading": string, "content": string, "evidence": string[]}]}',
     "Produce separate edits for EVERY affected section and gap in this document. Do not write edits for any other document.",
-    "Use only supplied section context and changedFiles. Do not use or request the raw diff. For replace/append target a supplied section; for create target a supplied document with a new heading.",
-    'For "replace", return the COMPLETE updated section body, preserving all still-accurate paragraphs, numbered steps, screenshots/image links, code blocks, and sub-headings. ONLY modify the specific lines, model names, endpoints, or limits that changed; never delete or summarize away unrelated setup steps or instructions.',
-    'For "append", return ONLY the new prose or subsection to add to the end of the existing section; do not repeat the existing section.',
-    'For "create", return the new section body; do not return a "before" field. Create a section for a documented gap when this document has no existing section for it.',
+    "Use only supplied section context and changedFiles. Do not use or request the raw diff. For replace/append target a supplied section; for create target a supplied document with a new section or path.",
+    ...(openApi ? [
+      "This document is an OpenAPI/Swagger spec. Output valid YAML or JSON fragments matching the exact syntax, quoting, and indentation of the supplied section. Never use Markdown headings or prose.",
+      'For "replace", return the complete updated YAML/JSON property or path item, including its key.',
+      'For "append", return only new valid YAML child entries at the exact indentation, or only new JSON object members; the system will merge them into the existing property.',
+      'For a "create" paths entry, set sectionHeading to "paths:/the/new/path" and return only the new path mapping for YAML or the quoted JSON path property and value for JSON. Do not prepend "## " or "paths:".',
+    ] : [
+      'For "replace", return the COMPLETE updated section body, preserving all still-accurate paragraphs, numbered steps, screenshots/image links, code blocks, and sub-headings. ONLY modify the specific lines, model names, endpoints, or limits that changed; never delete or summarize away unrelated setup steps or instructions.',
+      'For "append", return ONLY the new prose or subsection to add to the end of the existing section; do not repeat the existing section.',
+      'For "create", return the new section body; do not return a "before" field. Create a section for a documented gap when this document has no existing section for it.',
+    ]),
     "Evidence must copy a changedFiles path.",
   ].join("\n");
 }
@@ -493,7 +572,19 @@ async function generateProposalForDocument(
 }
 
 function auditedAfter(edit: Proposal["edits"][number], section: DocSection | undefined, content: string) {
-  const trimmed = content.trim();
+  const trimmed = isOpenApiSpecPath(edit.docPath) && !/\.json$/i.test(edit.docPath)
+    ? content.trimEnd()
+    : content.trim();
+  if (isOpenApiSpecPath(edit.docPath)) {
+    if (edit.action === "append" && /\.json$/i.test(edit.docPath)) {
+      return appendJsonOpenApiSection(edit.before, trimmed);
+    }
+    return edit.action === "append"
+      ? appendYamlOpenApiSection(edit.before, trimmed)
+      : edit.action === "replace"
+        ? replaceYamlOpenApiSection(edit.before, trimmed)
+        : trimmed;
+  }
   if (edit.action === "replace") {
     const title = section ? headingLine(section) : `## ${edit.sectionHeading}`;
     return startsWithHeading(trimmed, edit.sectionHeading) ? trimmed : `${title}\n\n${trimmed}`;
@@ -557,13 +648,21 @@ async function selfAuditProposal(
     }
     if (audit.approved !== true || typeof audit.content !== "string" || !audit.content.trim()) continue;
     const content = audit.content.trim();
+    if (documentKind(input.docs.find((doc) => doc.path === edit.docPath)!, input) === "user" &&
+        userGuideCodeLeak(content)) continue;
     if (
       edit.action === "replace" &&
       section &&
       section.body.length > 300 &&
       content.length < section.body.length * 0.45
     ) continue;
-    const candidateEdit = { ...edit, after: auditedAfter(edit, section, content) };
+    let candidateEdit: Proposal["edits"][number];
+    try {
+      candidateEdit = { ...edit, after: auditedAfter(edit, section, content) };
+    } catch (error) {
+      console.warn("[docline] Self-audit returned an invalid OpenAPI edit; keeping validated draft:", error);
+      continue;
+    }
     const candidate: Proposal = {
       ...proposal,
       edits: auditedEdits.map((current, currentIndex) =>

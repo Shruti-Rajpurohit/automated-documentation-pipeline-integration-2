@@ -179,7 +179,7 @@ export default async function OverviewPage() {
                   <Link
                     key={s.id}
                     href={`/sessions/${s.id}`}
-                    className="group flex items-center gap-4 px-5 py-3.5 transition-colors hover:bg-white/[0.02]"
+                    className="group flex items-center gap-4 px-5 py-3.5 transition-colors hover:bg-panel-2"
                   >
                     <span className="pulse-dot h-2 w-2 shrink-0 rounded-full bg-amberish text-amberish" />
                     <div className="min-w-0 flex-1">
@@ -211,7 +211,7 @@ export default async function OverviewPage() {
               <table className="w-full">
                 <tbody className="divide-y divide-hairline">
                   {allSessions.slice(0, 9).map((s) => (
-                    <tr key={s.id} className="group transition-colors hover:bg-white/[0.02]">
+                    <tr key={s.id} className="group transition-colors hover:bg-panel-2">
                       <td className="px-5 py-3">
                         <Link href={`/sessions/${s.id}`} className="block">
                           <div className="text-[13px] font-medium text-snow group-hover:text-mint">

@@ -25,8 +25,8 @@ function repositoryDetails(repoUrl: string): GitHubRepository {
   }
   const parts = url.pathname.replace(/\.git\/?$/, "").split("/").filter(Boolean);
   if (parts.length < 2) throw new Error("The documentation repository URL must include an owner and repository.");
-  const owner = parts.at(-2)!;
-  const name = parts.at(-1)!;
+  const owner = parts[0];
+  const name = parts[1].replace(/\.git$/i, "");
   const configuredApi = process.env.GITHUB_API_BASE?.replace(/\/+$/, "");
   const apiBase = configuredApi || (
     url.hostname.toLowerCase() === "github.com"

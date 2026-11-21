@@ -19,8 +19,8 @@ function githubRepository(value: string) {
     throw new Error("Set GITHUB_API_BASE to use GitHub Enterprise repositories.");
   }
   return {
-    owner: parts.at(-2)!,
-    name: parts.at(-1)!,
+    owner: parts[0],
+    name: parts[1].replace(/\.git$/i, ""),
     api: process.env.GITHUB_API_BASE?.replace(/\/+$/, "") || "https://api.github.com",
   };
 }

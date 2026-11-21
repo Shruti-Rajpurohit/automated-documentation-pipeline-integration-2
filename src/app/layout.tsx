@@ -60,7 +60,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   }
 
   return (
-    <html lang="en" className={`${inter.variable} ${jbmono.variable}`}>
+    <html lang="en" data-theme="dark" suppressHydrationWarning className={`${inter.variable} ${jbmono.variable}`}>
       <body className="antialiased">
         <Shell pendingCount={pending?.n ?? 0}>{authed ? children : <AuthWall />}</Shell>
       </body>

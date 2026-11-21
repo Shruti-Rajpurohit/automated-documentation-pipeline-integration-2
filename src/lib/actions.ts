@@ -15,6 +15,8 @@ import {
   buildProposal,
   DiffLimitError,
   extractSignals,
+  insertOpenApiPath,
+  isOpenApiSpecPath,
   parseDiff,
   retrieveSections,
   validateProposal,
@@ -280,11 +282,6 @@ export async function runPipeline(
   return { sessionId, status };
 }
 
-/**
- * Draft edits are only possible while a session awaits a human decision.
- * Editing an APPROVED draft would bypass review — so it is refused outright
- * rather than silently resetting the approval.
- */
 export async function editDraft(input: {
   sessionId: string;
   editId: string;
@@ -296,38 +293,55 @@ export async function editDraft(input: {
   if (!["WRITER", "REVIEWER", "APPROVER"].includes(actor.role)) {
     return { ok: false as const, error: "Only Writers, Reviewers, and Approvers can edit drafts." };
   }
-  const [session] = await db
-    .select({ id: sessions.id, status: sessions.status })
-    .from(sessions)
-    .where(eq(sessions.id, input.sessionId));
-  if (!session) return { ok: false as const, error: "Session not found." };
-  if (session.status !== "AWAITING_REVIEW") {
-    return {
-      ok: false as const,
-      error: `Draft is locked (${session.status}). Edits are only possible while awaiting review; create a new run to change content after a decision.`,
-    };
-  }
+  return db.transaction(async (tx) => {
+    const [session] = await tx
+      .select({ id: sessions.id, status: sessions.status, proposal: sessions.proposal })
+      .from(sessions)
+      .where(eq(sessions.id, input.sessionId))
+      .for("update");
+    if (!session) return { ok: false as const, error: "Session not found." };
+    if (session.status !== "AWAITING_REVIEW" && session.status !== "APPROVED") {
+      return {
+        ok: false as const,
+        error: `Draft is locked (${session.status}). Edits are only possible while awaiting review or approved.`,
+      };
+    }
 
-  const [edit] = await db
-    .select()
-    .from(documentEdits)
-    .where(eq(documentEdits.id, input.editId));
-  if (!edit || edit.sessionId !== input.sessionId)
-    return { ok: false as const, error: "Edit not found." };
-  await db
-    .update(documentEdits)
-    .set({ afterContent: input.content, editedById: actor?.id ?? null })
-    .where(eq(documentEdits.id, input.editId));
-  await db
-    .update(sessions)
-    .set({ updatedAt: new Date() })
-    .where(eq(sessions.id, input.sessionId));
-  await audit(input.sessionId, actor?.id ?? null, "EDIT_APPLIED", {
-    docPath: edit.docPath,
-    section: edit.sectionHeading,
-    deltaChars: input.content.length - edit.afterContent.length,
-  }, new Date());
-  return { ok: true as const };
+    const [edit] = await tx
+      .select()
+      .from(documentEdits)
+      .where(eq(documentEdits.id, input.editId))
+      .for("update");
+    if (!edit || edit.sessionId !== input.sessionId) {
+      return { ok: false as const, error: "Edit not found." };
+    }
+    const at = new Date();
+    await tx
+      .update(documentEdits)
+      .set({ afterContent: input.content, editedById: actor.id })
+      .where(eq(documentEdits.id, input.editId));
+    const sessionUpdate: {
+      updatedAt: Date;
+      status?: string;
+      reviewedById?: string | null;
+      proposal?: Record<string, unknown> | null;
+    } = { updatedAt: at };
+    if (session.status === "APPROVED") {
+      const proposal = { ...(session.proposal ?? {}) };
+      delete proposal.approvedContentHash;
+      sessionUpdate.status = "AWAITING_REVIEW";
+      sessionUpdate.reviewedById = null;
+      sessionUpdate.proposal = proposal;
+    }
+    await tx.update(sessions).set(sessionUpdate).where(eq(sessions.id, input.sessionId));
+    await audit(input.sessionId, actor.id, "EDIT_APPLIED", {
+      docPath: edit.docPath,
+      section: edit.sectionHeading,
+      deltaChars: input.content.length - edit.afterContent.length,
+      approvalReset: session.status === "APPROVED",
+    }, at, tx);
+    return { ok: true as const };
+  });
 }
 
 import { inArray } from "drizzle-orm";
@@ -522,7 +536,9 @@ export async function decide(input: {
           });
         }
         const next = edit.action === "create"
-          ? `${docContent.get(doc.id)!.replace(/\s*$/, "")}\n\n${edit.afterContent.trim()}\n`
+          ? isOpenApiSpecPath(doc.path) && edit.sectionHeading.startsWith("paths:")
+            ? insertOpenApiPath(docContent.get(doc.id)!, doc.path, edit.sectionHeading, edit.afterContent)
+            : `${docContent.get(doc.id)!.replace(/\s*$/, "")}\n\n${edit.afterContent.trim()}\n`
           : docContent.get(doc.id)!.replace(edit.beforeContent, () => edit.afterContent);
         docContent.set(doc.id, next);
         if (publishDestination === "database") {
