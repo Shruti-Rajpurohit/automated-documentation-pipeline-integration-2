@@ -15,7 +15,8 @@ interface JobRow {
 }
 
 export async function GET(req: Request) {
-  if (!(await resolveRequestActor(req))) {
+  const actor = await resolveRequestActor(req);
+  if (!actor) {
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
   const result = await pool.query<JobRow>(`
@@ -29,11 +30,14 @@ export async function GET(req: Request) {
            job.created_at AS "createdAt",
            job.last_error AS "lastError"
     FROM pipeline_jobs AS job
-    LEFT JOIN products AS product ON product.id = job.payload->>'productId'
-    WHERE job.status IN ('QUEUED', 'RUNNING')
-       OR (job.status = 'FAILED' AND job.updated_at >= now() - interval '15 minutes')
+    LEFT JOIN products AS product
+      ON product.id = job.payload->>'productId'
+     AND product.organization_id = job.organization_id
+    WHERE job.organization_id = $1
+      AND (job.status IN ('QUEUED', 'RUNNING')
+       OR (job.status = 'FAILED' AND job.updated_at >= now() - interval '15 minutes'))
     ORDER BY job.created_at DESC
     LIMIT 100
-  `);
+  `, [actor.organizationId]);
   return NextResponse.json({ jobs: result.rows });
 }

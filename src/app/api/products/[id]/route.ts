@@ -8,25 +8,32 @@ import { ProductBodyTooLarge, readProductInput } from "../route";
 export const dynamic = "force-dynamic";
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  if (!(await resolveRequestActor(req))) {
+  const actor = await resolveRequestActor(req);
+  if (!actor) {
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
   const { id } = await params;
   const deleted = await db.transaction(async (tx) => {
     const [product] = await tx.select({ id: products.id }).from(products)
-      .where(eq(products.id, id)).for("update");
+      .where(and(eq(products.id, id), eq(products.organizationId, actor.organizationId))).for("update");
     if (!product) return false;
     const productSessions = await tx.select({ id: sessions.id }).from(sessions)
-      .where(eq(sessions.productId, id));
+      .where(and(eq(sessions.productId, id), eq(sessions.organizationId, actor.organizationId)));
     const sessionIds = productSessions.map((session) => session.id);
     if (sessionIds.length > 0) {
       await tx.delete(documentEdits).where(inArray(documentEdits.sessionId, sessionIds));
-      await tx.delete(auditEvents).where(inArray(auditEvents.sessionId, sessionIds));
-      await tx.delete(sessions).where(inArray(sessions.id, sessionIds));
+      await tx.delete(auditEvents).where(and(
+        inArray(auditEvents.sessionId, sessionIds),
+        eq(auditEvents.organizationId, actor.organizationId)
+      ));
+      await tx.delete(sessions).where(and(
+        inArray(sessions.id, sessionIds),
+        eq(sessions.organizationId, actor.organizationId)
+      ));
     }
-    await tx.delete(documents).where(eq(documents.productId, id));
+    await tx.delete(documents).where(and(eq(documents.productId, id), eq(documents.organizationId, actor.organizationId)));
     await tx.delete(toneProfiles).where(eq(toneProfiles.productId, id));
-    await tx.delete(products).where(eq(products.id, id));
+    await tx.delete(products).where(and(eq(products.id, id), eq(products.organizationId, actor.organizationId)));
     return true;
   });
   if (!deleted) return NextResponse.json({ error: "Product not found." }, { status: 404 });
@@ -34,7 +41,8 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
 }
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  if (!(await resolveRequestActor(req))) {
+  const actor = await resolveRequestActor(req);
+  if (!actor) {
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
   const { id } = await params;
@@ -63,7 +71,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         publishMode: input.publishMode,
         defaultProvider: input.defaultProvider,
         defaultModel: input.defaultModel,
-      }).where(eq(products.id, id)).returning({ id: products.id });
+      }).where(and(eq(products.id, id), eq(products.organizationId, actor.organizationId))).returning({ id: products.id });
       if (!result[0]) return false;
       const [tone] = await tx.select({ id: toneProfiles.id }).from(toneProfiles).where(eq(toneProfiles.productId, id));
       if (tone) {

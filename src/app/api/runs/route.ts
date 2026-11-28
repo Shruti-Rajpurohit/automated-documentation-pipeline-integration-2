@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { pipelineJobs } from "@/db/schema";
+import { organizations, pipelineJobs, products } from "@/db/schema";
+import { and, eq } from "drizzle-orm";
 import { runPipeline, uid } from "@/lib/actions";
 import { resolveMachineActor, resolveRequestActor } from "@/lib/identity";
 import { readRequestBodyText } from "@/lib/request-body";
@@ -34,6 +35,20 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: `Missing field: ${key}` }, { status: 400 });
       }
     }
+    const [product] = await db.select({ id: products.id }).from(products).where(and(
+      eq(products.id, body.productId as string),
+      eq(products.organizationId, actor.organizationId)
+    ));
+    if (!product) return NextResponse.json({ error: "Unknown product." }, { status: 404 });
+    const [organization] = await db.select({ runCredits: organizations.runCredits })
+      .from(organizations).where(eq(organizations.id, actor.organizationId));
+    if (!organization) return NextResponse.json({ error: "Workspace not found." }, { status: 404 });
+    if (organization.runCredits === 0) {
+      return NextResponse.json(
+        { error: "No run credits remaining — visit Plans & Credits to top up" },
+        { status: 402 }
+      );
+    }
     const runInput = {
       productId: body.productId as string,
       baseRevision: body.baseRevision as string,
@@ -52,6 +67,7 @@ export async function POST(req: Request) {
       const jobId = uid();
       await db.insert(pipelineJobs).values({
         id: jobId,
+        organizationId: actor.organizationId,
         jobType: "manual_run",
         dedupeKey: `manual:${jobId}`,
         payload: {
@@ -76,7 +92,7 @@ export async function POST(req: Request) {
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Run failed" },
-      { status: 500 }
+      { status: e instanceof Error && e.message.includes("No run credits remaining") ? 402 : 500 }
     );
   }
 }

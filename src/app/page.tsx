@@ -9,10 +9,13 @@ import { ActiveJobs } from "@/components/active-jobs";
 import { PipelineFlow } from "@/components/pipeline-flow";
 import { Avatar, Counter, Reveal, StatusChip } from "@/components/ui";
 import { relativeTime } from "@/lib/time";
+import { resolvePageActor } from "@/lib/identity";
 
 export const dynamic = "force-dynamic";
 
 export default async function OverviewPage() {
+  const actor = await resolvePageActor();
+  if (!actor) return null;
   await ensureWorkspaceBootstrap();
 
   const allSessions = await db
@@ -31,6 +34,7 @@ export default async function OverviewPage() {
     })
     .from(sessions)
     .leftJoin(products, eq(sessions.productId, products.id))
+    .where(eq(sessions.organizationId, actor.organizationId))
     .orderBy(desc(sessions.updatedAt))
     .limit(30);
 
@@ -47,8 +51,10 @@ export default async function OverviewPage() {
   for (const e of awaitingEdits)
     editCountBySession.set(e.sessionId, (editCountBySession.get(e.sessionId) ?? 0) + 1);
 
-  const allDocs = await db.select({ id: documents.id }).from(documents);
-  const allProducts = await db.select().from(products);
+  const allDocs = await db.select({ id: documents.id }).from(documents)
+    .where(eq(documents.organizationId, actor.organizationId));
+  const allProducts = await db.select().from(products)
+    .where(eq(products.organizationId, actor.organizationId));
 
   // Request-time clock for a Server Component: this module renders once per
   // request (force-dynamic), so a single `now` snapshot is correct here.
@@ -91,6 +97,7 @@ export default async function OverviewPage() {
     })
     .from(auditEvents)
     .leftJoin(users, eq(auditEvents.actorId, users.id))
+    .where(eq(auditEvents.organizationId, actor.organizationId))
     .orderBy(desc(auditEvents.createdAt))
     .limit(5);
 

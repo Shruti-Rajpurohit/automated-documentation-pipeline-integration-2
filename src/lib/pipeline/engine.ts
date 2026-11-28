@@ -993,6 +993,17 @@ export function validateProposal(
   for (const e of p.edits) {
     const doc = docs.find((d) => d.path === e.docPath);
     if (!doc) return `Edit targets unknown document ${e.docPath}.`;
+    if (/\.ya?ml$/i.test(doc.path)) {
+      for (const line of e.after.split(/\r?\n/)) {
+        const quotedValue = /(?:^|\s-\s*|:\s*)'/.exec(line);
+        if (!quotedValue) continue;
+        const quoteStart = quotedValue.index + quotedValue[0].lastIndexOf("'");
+        const quoteCount = [...line.slice(quoteStart)].filter((character) => character === "'").length;
+        if (quoteCount % 2 !== 0) {
+          return `Edit in ${e.docPath} contains an unbalanced single quote.`;
+        }
+      }
+    }
     if (e.action === "create") {
       if (e.before !== "") return `Create edit in ${e.docPath} must not replace existing prose.`;
       if (allowedSections && !allowedSections.some((s) => s.docPath === e.docPath)) {

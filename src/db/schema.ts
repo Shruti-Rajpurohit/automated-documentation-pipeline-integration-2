@@ -8,16 +8,33 @@ import {
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 
+export const organizations = pgTable("organizations", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  slug: text("slug").notNull().unique(),
+  plan: text("plan").notNull().default("trial"),
+  runCredits: integer("run_credits").notNull().default(10),
+  runsUsed: integer("runs_used").notNull().default(0),
+  encryptedGithubToken: text("encrypted_github_token"),
+  encryptedOpenrouterKey: text("encrypted_openrouter_key"),
+  ollamaUrl: text("ollama_url").notNull().default(""),
+  slackWebhookUrl: text("slack_webhook_url").notNull().default(""),
+  notificationEmail: text("notification_email").notNull().default(""),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const users = pgTable("users", {
   id: text("id").primaryKey(),
+  organizationId: text("organization_id").notNull().default("org-default"),
   name: text("name").notNull(),
   email: text("email").notNull().unique(),
   role: text("role").notNull(), // WRITER | REVIEWER | APPROVER | SYSTEM
+  passwordHash: text("password_hash"),
   hue: integer("hue").notNull().default(200),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => [index("users_organization_idx").on(t.organizationId)]);
 
 export const toneProfiles = pgTable("tone_profiles", {
   id: text("id").primaryKey(),
@@ -36,6 +53,7 @@ export const products = pgTable(
   "products",
   {
     id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull().default("org-default"),
     name: text("name").notNull(),
     slug: text("slug").notNull(),
     tagline: text("tagline").notNull().default(""),
@@ -53,13 +71,17 @@ export const products = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (t) => [uniqueIndex("products_slug_unique").on(t.slug)]
+  (t) => [
+    uniqueIndex("products_slug_unique").on(t.organizationId, t.slug),
+    index("products_organization_idx").on(t.organizationId),
+  ]
 );
 
 export const documents = pgTable(
   "documents",
   {
     id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull().default("org-default"),
     productId: text("product_id").notNull(),
     path: text("path").notNull(),
     title: text("title").notNull(),
@@ -76,6 +98,7 @@ export const documents = pgTable(
   },
   (t) => [
     index("documents_product_idx").on(t.productId),
+    index("documents_organization_idx").on(t.organizationId),
     uniqueIndex("documents_product_path_unique").on(t.productId, t.path),
   ]
 );
@@ -85,6 +108,7 @@ export const sessions = pgTable(
   "sessions",
   {
     id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull().default("org-default"),
     productId: text("product_id").notNull(),
     title: text("title").notNull(),
     status: text("status").notNull(), // AWAITING_REVIEW | APPROVED | REJECTED | PR_OPEN | PUBLISHED | NO_UPDATE | NEEDS_INVESTIGATION
@@ -114,6 +138,7 @@ export const sessions = pgTable(
   (t) => [
     index("sessions_status_idx").on(t.status),
     index("sessions_product_idx").on(t.productId),
+    index("sessions_organization_idx").on(t.organizationId),
   ]
 );
 
@@ -142,6 +167,7 @@ export const auditEvents = pgTable(
   "audit_events",
   {
     id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull().default("org-default"),
     sessionId: text("session_id"),
     actorId: text("actor_id"),
     action: text("action").notNull(),
@@ -150,15 +176,19 @@ export const auditEvents = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (t) => [index("audit_session_idx").on(t.sessionId)]
+  (t) => [
+    index("audit_session_idx").on(t.sessionId),
+    index("audit_events_organization_idx").on(t.organizationId),
+  ]
 );
 
 export const pipelineJobs = pgTable(
   "pipeline_jobs",
   {
     id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull().default("org-default"),
     jobType: text("job_type").notNull(),
-    dedupeKey: text("dedupe_key").notNull().unique(),
+    dedupeKey: text("dedupe_key").notNull(),
     payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
     status: text("status").notNull().default("QUEUED"),
     attempts: integer("attempts").notNull().default(0),
@@ -177,5 +207,7 @@ export const pipelineJobs = pgTable(
   },
   (t) => [
     index("pipeline_jobs_ready_idx").on(t.status, t.availableAt, t.createdAt),
+    index("pipeline_jobs_organization_idx").on(t.organizationId),
+    uniqueIndex("pipeline_jobs_org_dedupe_unique").on(t.organizationId, t.dedupeKey),
   ]
 );

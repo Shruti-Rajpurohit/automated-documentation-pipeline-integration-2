@@ -3,15 +3,21 @@ import { documents, products, toneProfiles } from "@/db/schema";
 import { ensureWorkspaceBootstrap } from "@/lib/seed";
 import { PageHeader } from "@/components/page-header";
 import { DocsBrowser } from "@/components/docs-browser";
+import { eq, inArray } from "drizzle-orm";
+import { resolvePageActor } from "@/lib/identity";
 
 export const dynamic = "force-dynamic";
 
 export default async function DocsPage() {
+  const actor = await resolvePageActor();
+  if (!actor) return null;
   await ensureWorkspaceBootstrap();
-  const [productRows, docRows, toneRows] = await Promise.all([
-    db.select().from(products),
-    db.select().from(documents),
-    db.select().from(toneProfiles),
+  const productRows = await db.select().from(products).where(eq(products.organizationId, actor.organizationId));
+  const [docRows, toneRows] = await Promise.all([
+    db.select().from(documents).where(eq(documents.organizationId, actor.organizationId)),
+    productRows.length
+      ? db.select().from(toneProfiles).where(inArray(toneProfiles.productId, productRows.map((p) => p.id)))
+      : Promise.resolve([]),
   ]);
 
   return (

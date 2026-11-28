@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { documents, products } from "@/db/schema";
 import { resolveRequestActor } from "@/lib/identity";
+import { credentialsForOrganization } from "@/lib/org-settings";
 import {
   classifyDocumentKind,
   documentTitle,
@@ -34,11 +35,11 @@ function repoDetails(value: string) {
   };
 }
 
-async function githubJson<T>(url: string): Promise<T> {
+async function githubJson<T>(url: string, token: string): Promise<T> {
   const response = await fetch(url, {
     headers: {
       accept: "application/vnd.github+json",
-      ...(process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
       "x-github-api-version": "2022-11-28",
     },
     signal: AbortSignal.timeout(20_000),
@@ -69,12 +70,13 @@ async function readLocalFiles(repositoryPath: string, root: string): Promise<Syn
   return files;
 }
 
-async function readGitHubFiles(repoUrl: string, docsRoot: string): Promise<SyncFile[]> {
+async function readGitHubFiles(repoUrl: string, docsRoot: string, token: string): Promise<SyncFile[]> {
   const { owner, name, api } = repoDetails(repoUrl);
   const repositoryApi = `${api}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
-  const metadata = await githubJson<{ default_branch: string }>(repositoryApi);
+  const metadata = await githubJson<{ default_branch: string }>(repositoryApi, token);
   const tree = await githubJson<{ truncated: boolean; tree: { path: string; type: string; size?: number }[] }>(
-    `${repositoryApi}/git/trees/${encodeURIComponent(metadata.default_branch)}?recursive=1`
+    `${repositoryApi}/git/trees/${encodeURIComponent(metadata.default_branch)}?recursive=1`,
+    token
   );
   if (tree.truncated) throw new Error("GitHub truncated the repository tree. Sync a smaller docs root or use a local checkout.");
   const root = docsRoot.replace(/\/+$/, "");
@@ -92,7 +94,7 @@ async function readGitHubFiles(repoUrl: string, docsRoot: string): Promise<SyncF
     const response = await fetch(`${repositoryApi}/contents/${item.path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(metadata.default_branch)}`, {
       headers: {
         accept: "application/vnd.github+json",
-        ...(process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
         "x-github-api-version": "2022-11-28",
       },
       signal: AbortSignal.timeout(20_000),
@@ -110,21 +112,27 @@ async function readGitHubFiles(repoUrl: string, docsRoot: string): Promise<SyncF
 }
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  if (!(await resolveRequestActor(req))) {
+  const actor = await resolveRequestActor(req);
+  if (!actor) {
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
   const { id } = await params;
-  const [product] = await db.select().from(products).where(eq(products.id, id));
+  const [product] = await db.select().from(products).where(and(
+    eq(products.id, id), eq(products.organizationId, actor.organizationId)
+  ));
   if (!product) return NextResponse.json({ error: "Product not found." }, { status: 404 });
 
   try {
     const root = normalizeDocsRoot(product.docsRoot);
+    const credentials = await credentialsForOrganization(actor.organizationId);
     let files: SyncFile[];
-    if (product.docsRepoPath || product.sourceRepoPath) {
+    if (product.publishMode === "github_pr" && (product.docsRepoUrl || product.sourceRepoUrl)) {
+      files = await readGitHubFiles(product.docsRepoUrl || product.sourceRepoUrl, root, credentials.githubToken);
+    } else if (product.docsRepoPath || product.sourceRepoPath) {
       const repositoryPath = resolveRepositoryPath(product.docsRepoPath || product.sourceRepoPath);
       files = await readLocalFiles(repositoryPath, root);
     } else if (product.docsRepoUrl || product.sourceRepoUrl) {
-      files = await readGitHubFiles(product.docsRepoUrl || product.sourceRepoUrl, root);
+      files = await readGitHubFiles(product.docsRepoUrl || product.sourceRepoUrl, root, credentials.githubToken);
     } else {
       throw new Error("Configure docsRepoPath or docsRepoUrl before syncing documentation.");
     }
@@ -132,10 +140,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     await db.transaction(async (tx) => {
       for (const file of files) {
         const [existing] = await tx.select().from(documents)
-          .where(and(eq(documents.productId, product.id), eq(documents.path, file.path)));
+          .where(and(
+            eq(documents.productId, product.id),
+            eq(documents.organizationId, actor.organizationId),
+            eq(documents.path, file.path)
+          ));
         if (!existing) {
           await tx.insert(documents).values({
             id: crypto.randomUUID(),
+            organizationId: actor.organizationId,
             productId: product.id,
             path: file.path,
             title: documentTitle(file.path, file.content),
@@ -154,7 +167,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             content: file.content,
             version: existing.version + 1,
             updatedAt: syncedAt,
-          }).where(eq(documents.id, existing.id));
+          }).where(and(
+            eq(documents.id, existing.id),
+            eq(documents.organizationId, actor.organizationId)
+          ));
         }
       }
     });

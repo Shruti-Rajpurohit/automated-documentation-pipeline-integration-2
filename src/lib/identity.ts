@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { users } from "@/db/schema";
@@ -6,11 +6,9 @@ import { users } from "@/db/schema";
 /**
  * Server-side identity. Two modes:
  *
- * - demo (default): the sidebar picker calls POST /api/identity with a user
- *   id; the server looks the user up (role comes from the DATABASE, never
- *   from the request) and issues an HMAC-signed HttpOnly session cookie.
- *   Every mutating route resolves the actor from that cookie. A caller
- *   cannot escalate by adding a field to a request — there is no field.
+ * - password (default): email/password sign-in looks the user up (role comes
+ *   from the database, never from the request) and issues an HMAC-signed
+ *   HttpOnly session cookie. Demo identity switching is separately gated.
  *
  * - sso (DOCLINE_AUTH_MODE=sso): identity arrives from the customer's SSO
  *   proxy as X-Authenticated-User (email) + X-Auth-Proxy-Secret, validated
@@ -74,18 +72,48 @@ export function decodeSessionCookie(raw: string | undefined | null): string | nu
 
 export interface Actor {
   id: string;
+  organizationId: string;
   name: string;
   role: string;
   email: string;
 }
 
+export function hashPassword(password: string): string {
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 64);
+  return `scrypt$${salt.toString("hex")}$${hash.toString("hex")}`;
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  const [algorithm, saltHex, hashHex, ...extra] = stored.split("$");
+  if (algorithm !== "scrypt" || !saltHex || !hashHex || extra.length > 0 ||
+      !/^[a-f0-9]{32}$/i.test(saltHex) || !/^[a-f0-9]{128}$/i.test(hashHex)) {
+    return false;
+  }
+  const expected = Buffer.from(hashHex, "hex");
+  const actual = scryptSync(password, Buffer.from(saltHex, "hex"), expected.length);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
 async function fetchUserBy(where: "id" | "email", value: string): Promise<Actor | null> {
   const rows = await db
-    .select({ id: users.id, name: users.name, role: users.role, email: users.email })
+    .select({
+      id: users.id,
+      organizationId: users.organizationId,
+      name: users.name,
+      role: users.role,
+      email: users.email,
+    })
     .from(users)
     .where(where === "id" ? eq(users.id, value) : eq(users.email, value));
   const u = rows[0];
-  return u ? { id: u.id, name: u.name, role: u.role, email: u.email } : null;
+  return u ? {
+    id: u.id,
+    organizationId: u.organizationId,
+    name: u.name,
+    role: u.role,
+    email: u.email,
+  } : null;
 }
 
 /** Resolve the acting user for the request, or null. Never trusts the body. */
@@ -139,10 +167,22 @@ export async function resolveMachineActor(req: Request): Promise<Actor | null> {
   const b = Buffer.from(token);
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
   const rows = await db
-    .select({ id: users.id, name: users.name, role: users.role, email: users.email })
+    .select({
+      id: users.id,
+      organizationId: users.organizationId,
+      name: users.name,
+      role: users.role,
+      email: users.email,
+    })
     .from(users)
-    .where(eq(users.id, "u-bot"));
+    .where(eq(users.id, "u-system"));
   return rows[0] ?? null;
+}
+
+export async function resolvePageActor(): Promise<Actor | null> {
+  const { headers } = await import("next/headers");
+  const requestHeaders = await headers();
+  return resolveRequestActor(new Request("http://docline.internal", { headers: requestHeaders }));
 }
 
 export function sessionCookieHeader(userId: string): string {

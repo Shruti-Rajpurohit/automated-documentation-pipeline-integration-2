@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, gt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   auditEvents,
   documentEdits,
   documents,
+  organizations,
   products,
   sessions,
   toneProfiles,
@@ -26,6 +27,7 @@ import {
 import { tryOllama, tryOpenRouter, type ProgressCallback } from "@/lib/pipeline/llm";
 import { publishLocalFiles } from "@/lib/pipeline/local-publisher";
 import type { Actor } from "@/lib/identity";
+import { credentialsForOrganization } from "@/lib/org-settings";
 
 export const uid = () => crypto.randomUUID();
 
@@ -34,10 +36,20 @@ export const uid = () => crypto.randomUUID();
  * script and the verified GitHub webhook. Request-serving routes resolve
  * actors from the signed session cookie via resolveRequestActor instead.
  */
-export async function serverActorByRole(role: string): Promise<Actor | null> {
+export async function serverActorByRole(
+  role: string,
+  organizationId = "org-default"
+): Promise<Actor | null> {
   const all = await db
-    .select({ id: users.id, name: users.name, role: users.role, email: users.email })
-    .from(users);
+    .select({
+      id: users.id,
+      organizationId: users.organizationId,
+      name: users.name,
+      role: users.role,
+      email: users.email,
+    })
+    .from(users)
+    .where(eq(users.organizationId, organizationId));
   const wanted = all.find((u) => u.role === role && !u.id.startsWith("u-bot"));
   return wanted ?? (all.find((u) => u.role === role) || null);
 }
@@ -49,7 +61,7 @@ export function editsContentHash(afterContents: string[]): string {
 }
 
 /** Structural type covering both the pool database and a transaction. */
-type DbOrTx = Pick<typeof db, "insert">;
+type DbOrTx = Pick<typeof db, "insert" | "select">;
 
 async function audit(
   sessionId: string | null,
@@ -57,10 +69,19 @@ async function audit(
   action: string,
   detail: Record<string, unknown>,
   at: Date,
-  tx?: DbOrTx
+  tx?: DbOrTx,
+  organizationId = "org-default"
 ) {
+  const [session] = sessionId
+    ? await (tx ?? db).select({ organizationId: sessions.organizationId })
+        .from(sessions).where(and(
+          eq(sessions.id, sessionId),
+          eq(sessions.organizationId, organizationId)
+        ))
+    : [];
   await (tx ?? db).insert(auditEvents).values({
     id: uid(),
+    organizationId: session?.organizationId ?? organizationId,
     sessionId,
     actorId,
     action,
@@ -97,6 +118,7 @@ export async function runPipeline(
 ): Promise<{ sessionId: string; status: string }> {
   const at = opts.at ?? new Date();
   const actor = input.actor;
+  const organizationId = actor?.organizationId ?? "org-default";
 
   // Webhook redeliveries are at-least-once: the same delivery id returns the
   // already-created session instead of queueing a duplicate review.
@@ -104,12 +126,24 @@ export async function runPipeline(
     const dupes = await db
       .select({ id: sessions.id, status: sessions.status })
       .from(sessions)
-      .where(eq(sessions.deliveryId, input.deliveryId));
+      .where(and(
+        eq(sessions.deliveryId, input.deliveryId),
+        eq(sessions.organizationId, organizationId)
+      ));
     if (dupes[0]) return { sessionId: dupes[0].id, status: dupes[0].status };
   }
 
-  const [product] = await db.select().from(products).where(eq(products.id, input.productId));
+  const [product] = await db.select().from(products).where(and(
+    eq(products.id, input.productId),
+    eq(products.organizationId, organizationId)
+  ));
   if (!product) throw new Error("Unknown product.");
+  const [organization] = await db.select({ runCredits: organizations.runCredits })
+    .from(organizations).where(eq(organizations.id, organizationId));
+  if (!organization) throw new Error("Workspace not found.");
+  if (organization.runCredits === 0) {
+    throw new Error("No run credits remaining — visit Plans & Credits to top up");
+  }
   const [toneRow] = await db
     .select()
     .from(toneProfiles)
@@ -120,7 +154,11 @@ export async function runPipeline(
   const docs = await db
     .select()
     .from(documents)
-    .where(eq(documents.productId, product.id));
+    .where(and(
+      eq(documents.productId, product.id),
+      eq(documents.organizationId, organizationId)
+    ));
+  const credentials = await credentialsForOrganization(organizationId);
 
   await input.onProgress?.("Preparing release diff");
   let files: ReturnType<typeof parseDiff> = [];
@@ -156,6 +194,8 @@ export async function runPipeline(
       sections: retrieved,
       signals,
       thoroughAudit: input.auditMode === "deep",
+      openrouterApiKey: credentials.openrouterApiKey,
+      ollamaUrl: credentials.ollamaUrl,
     };
     const result = input.provider === "ollama"
       ? await tryOllama(modelInput, input.onProgress)
@@ -210,48 +250,63 @@ export async function runPipeline(
 
   await input.onProgress?.("Saving review session");
   const sessionId = uid();
-  await db.insert(sessions).values({
-    id: sessionId,
-    productId: product.id,
-    title:
-      input.title ??
-      `${product.name} ${input.headRevision}${input.changeSummary ? ` — ${input.changeSummary.split(".")[0].slice(0, 72)}` : ""}`,
-    status,
-    triggerType: input.triggerType,
-    baseRevision: input.baseRevision,
-    headRevision: input.headRevision,
-    changeSummary: input.changeSummary,
-    provider: input.provider,
-    model: input.model,
-    diffText: input.diffText,
-    proposal: { llm: proposal.llm, signalCount: signals.length, fileCount: files.length },
-    impactStatement: needsInvestigation || invalid
-      ? "Manual investigation required before review."
-      : proposal.impactStatement,
-    uncertainties,
-    testsToRun: proposal.testsToRun,
-    createdById: actor?.id ?? null,
-    deliveryId: input.deliveryId ?? null,
-    createdAt: new Date(at.getTime() - spacing[0]),
-    updatedAt: at,
-  });
-
-  if (!invalid) {
-    for (const e of proposal.edits) {
-      await db.insert(documentEdits).values({
-        id: uid(),
-        sessionId,
-        documentId: e.documentId,
-        docPath: e.docPath,
-        sectionHeading: e.sectionHeading,
-        beforeContent: e.before,
-        afterContent: e.after,
-        action: e.action,
-        evidence: e.evidence,
-        docVersion: e.docVersion,
-      });
+  await db.transaction(async (tx) => {
+    if (status === "AWAITING_REVIEW") {
+      const debited = await tx.update(organizations).set({
+        runCredits: sql`CASE WHEN ${organizations.runCredits} = -1 THEN -1 ELSE ${organizations.runCredits} - 1 END`,
+        runsUsed: sql`${organizations.runsUsed} + 1`,
+      }).where(and(
+        eq(organizations.id, organizationId),
+        or(eq(organizations.runCredits, -1), gt(organizations.runCredits, 0))
+      )).returning({ id: organizations.id });
+      if (!debited[0]) {
+        throw new Error("No run credits remaining — visit Plans & Credits to top up");
+      }
     }
-  }
+    await tx.insert(sessions).values({
+      id: sessionId,
+      organizationId,
+      productId: product.id,
+      title:
+        input.title ??
+        `${product.name} ${input.headRevision}${input.changeSummary ? ` — ${input.changeSummary.split(".")[0].slice(0, 72)}` : ""}`,
+      status,
+      triggerType: input.triggerType,
+      baseRevision: input.baseRevision,
+      headRevision: input.headRevision,
+      changeSummary: input.changeSummary,
+      provider: input.provider,
+      model: input.model,
+      diffText: input.diffText,
+      proposal: { llm: proposal.llm, signalCount: signals.length, fileCount: files.length },
+      impactStatement: needsInvestigation || invalid
+        ? "Manual investigation required before review."
+        : proposal.impactStatement,
+      uncertainties,
+      testsToRun: proposal.testsToRun,
+      createdById: actor?.id ?? null,
+      deliveryId: input.deliveryId ?? null,
+      createdAt: new Date(at.getTime() - spacing[0]),
+      updatedAt: at,
+    });
+
+    if (!invalid) {
+      for (const e of proposal.edits) {
+        await tx.insert(documentEdits).values({
+          id: uid(),
+          sessionId,
+          documentId: e.documentId,
+          docPath: e.docPath,
+          sectionHeading: e.sectionHeading,
+          beforeContent: e.before,
+          afterContent: e.after,
+          action: e.action,
+          evidence: e.evidence,
+          docVersion: e.docVersion,
+        });
+      }
+    }
+  });
 
   await audit(sessionId, actor?.id ?? null, "RUN_STARTED", {
     trigger: input.triggerType,
@@ -260,24 +315,24 @@ export async function runPipeline(
     head: input.headRevision,
     provider: input.provider,
     model: input.model,
-  }, new Date(at.getTime() - spacing[0]));
+  }, new Date(at.getTime() - spacing[0]), undefined, organizationId);
   await audit(sessionId, null, "SIGNALS_EXTRACTED", {
     files: files.length,
     signals: signals.map((s) => `${s.kind}:${s.value}`),
-  }, new Date(at.getTime() - spacing[1]));
+  }, new Date(at.getTime() - spacing[1]), undefined, organizationId);
   await audit(sessionId, null, "SECTIONS_MAPPED", {
     edits: proposal.edits.map((e) => ({
       docPath: e.docPath,
       section: e.sectionHeading,
       evidence: e.evidence,
     })),
-  }, new Date(at.getTime() - spacing[2]));
+  }, new Date(at.getTime() - spacing[2]), undefined, organizationId);
   await audit(sessionId, null, "PROPOSAL_READY", {
     llm: proposal.llm,
     status,
     ...(providerNote ? { note: providerNote } : {}),
     ...(invalid ? { invalid } : {}),
-  }, new Date(at.getTime() - spacing[3]));
+  }, new Date(at.getTime() - spacing[3]), undefined, organizationId);
 
   return { sessionId, status };
 }
@@ -297,7 +352,7 @@ export async function editDraft(input: {
     const [session] = await tx
       .select({ id: sessions.id, status: sessions.status, proposal: sessions.proposal })
       .from(sessions)
-      .where(eq(sessions.id, input.sessionId))
+      .where(and(eq(sessions.id, input.sessionId), eq(sessions.organizationId, actor.organizationId)))
       .for("update");
     if (!session) return { ok: false as const, error: "Session not found." };
     if (session.status !== "AWAITING_REVIEW" && session.status !== "APPROVED") {
@@ -310,7 +365,7 @@ export async function editDraft(input: {
     const [edit] = await tx
       .select()
       .from(documentEdits)
-      .where(eq(documentEdits.id, input.editId))
+      .where(and(eq(documentEdits.id, input.editId), eq(documentEdits.sessionId, input.sessionId)))
       .for("update");
     if (!edit || edit.sessionId !== input.sessionId) {
       return { ok: false as const, error: "Edit not found." };
@@ -319,7 +374,7 @@ export async function editDraft(input: {
     await tx
       .update(documentEdits)
       .set({ afterContent: input.content, editedById: actor.id })
-      .where(eq(documentEdits.id, input.editId));
+      .where(and(eq(documentEdits.id, input.editId), eq(documentEdits.sessionId, input.sessionId)));
     const sessionUpdate: {
       updatedAt: Date;
       status?: string;
@@ -333,13 +388,15 @@ export async function editDraft(input: {
       sessionUpdate.reviewedById = null;
       sessionUpdate.proposal = proposal;
     }
-    await tx.update(sessions).set(sessionUpdate).where(eq(sessions.id, input.sessionId));
+    await tx.update(sessions).set(sessionUpdate).where(and(
+      eq(sessions.id, input.sessionId), eq(sessions.organizationId, actor.organizationId)
+    ));
     await audit(input.sessionId, actor.id, "EDIT_APPLIED", {
       docPath: edit.docPath,
       section: edit.sectionHeading,
       deltaChars: input.content.length - edit.afterContent.length,
       approvalReset: session.status === "APPROVED",
-    }, at, tx);
+    }, at, tx, actor.organizationId);
     return { ok: true as const };
   });
 }
@@ -374,7 +431,7 @@ export async function decide(input: {
     const [session] = await db
       .select()
       .from(sessions)
-      .where(eq(sessions.id, input.sessionId));
+      .where(and(eq(sessions.id, input.sessionId), eq(sessions.organizationId, actor.organizationId)));
     if (!session) return { ok: false, error: "Session not found." };
     if (session.status !== "AWAITING_REVIEW")
       return { ok: false, error: `Cannot approve from state ${session.status}.` };
@@ -399,11 +456,15 @@ export async function decide(input: {
         proposal: { ...(session.proposal ?? {}), approvedContentHash: approvedHash },
         updatedAt: at,
       })
-      .where(and(eq(sessions.id, session.id), eq(sessions.status, "AWAITING_REVIEW")))
+      .where(and(
+        eq(sessions.id, session.id),
+        eq(sessions.organizationId, actor.organizationId),
+        eq(sessions.status, "AWAITING_REVIEW")
+      ))
       .returning({ id: sessions.id });
     if (!updated[0])
       return { ok: false, error: "Session state changed concurrently — re-open and review again." };
-    await audit(session.id, actor.id, "APPROVED", { contentHash: approvedHash }, at);
+    await audit(session.id, actor.id, "APPROVED", { contentHash: approvedHash }, at, undefined, actor.organizationId);
     return { ok: true };
   }
 
@@ -411,7 +472,7 @@ export async function decide(input: {
     const [session] = await db
       .select()
       .from(sessions)
-      .where(eq(sessions.id, input.sessionId));
+      .where(and(eq(sessions.id, input.sessionId), eq(sessions.organizationId, actor.organizationId)));
     if (!session) return { ok: false, error: "Session not found." };
     if (!["AWAITING_REVIEW", "APPROVED"].includes(session.status))
       return { ok: false, error: `Cannot reject from state ${session.status}.` };
@@ -424,11 +485,15 @@ export async function decide(input: {
         rejectionReason: input.reason.trim(),
         updatedAt: at,
       })
-      .where(and(eq(sessions.id, session.id), inArrayStatuses(["AWAITING_REVIEW", "APPROVED"])))
+      .where(and(
+        eq(sessions.id, session.id),
+        eq(sessions.organizationId, actor.organizationId),
+        inArrayStatuses(["AWAITING_REVIEW", "APPROVED"])
+      ))
       .returning({ id: sessions.id });
     if (!updated[0])
       return { ok: false, error: "Session state changed concurrently — re-open and review again." };
-    await audit(session.id, actor.id, "REJECTED", { reason: input.reason.trim() }, at);
+    await audit(session.id, actor.id, "REJECTED", { reason: input.reason.trim() }, at, undefined, actor.organizationId);
     return { ok: true };
   }
 
@@ -442,7 +507,7 @@ export async function decide(input: {
       const [session] = await tx
         .select()
         .from(sessions)
-        .where(eq(sessions.id, input.sessionId))
+        .where(and(eq(sessions.id, input.sessionId), eq(sessions.organizationId, actor.organizationId)))
         .for("update");
       if (!session) throw new PublishBlocked("Session not found.", { reason: "missing_session" });
       if (session.status !== "APPROVED")
@@ -458,7 +523,9 @@ export async function decide(input: {
         throw new PublishBlocked("Separation of duties: you cannot publish your own run.", {
           reason: "self_publish",
         });
-      const [product] = await tx.select().from(products).where(eq(products.id, session.productId));
+      const [product] = await tx.select().from(products).where(and(
+        eq(products.id, session.productId), eq(products.organizationId, actor.organizationId)
+      ));
       if (!product) throw new PublishBlocked("Product configuration is missing.", { reason: "missing_product" });
       const publishDestination = product.publishMode || "database";
       if (!["github_pr", "local_disk", "database"].includes(publishDestination)) {
@@ -504,7 +571,9 @@ export async function decide(input: {
         const [doc] = await tx
           .select()
           .from(documents)
-          .where(eq(documents.id, edit.documentId))
+          .where(and(
+            eq(documents.id, edit.documentId), eq(documents.organizationId, actor.organizationId)
+          ))
           .for("update");
         if (!doc)
           throw new PublishBlocked(`Document missing for ${edit.docPath}.`, {
@@ -545,13 +614,13 @@ export async function decide(input: {
           await tx
             .update(documents)
             .set({ content: next, version: doc.version + 1, updatedAt: at })
-            .where(eq(documents.id, doc.id));
+            .where(and(eq(documents.id, doc.id), eq(documents.organizationId, actor.organizationId)));
           await audit(session.id, actor.id, "DOC_PUBLISHED", {
             docPath: edit.docPath,
             fromVersion: doc.version,
             toVersion: doc.version + 1,
             section: edit.sectionHeading,
-          }, at, tx);
+          }, at, tx, actor.organizationId);
         } else {
           docsToPublish.set(doc.id, {
             path: doc.path,
@@ -569,10 +638,12 @@ export async function decide(input: {
         });
 
       if (publishDestination === "github_pr") {
+        const credentials = await credentialsForOrganization(actor.organizationId);
         let pullRequest: { url: string; branch: string; baseBranch: string; merged: boolean };
         try {
           pullRequest = await createDocumentationPullRequest({
             repoUrl: product.docsRepoUrl || product.sourceRepoUrl,
+            token: credentials.githubToken,
             docsRoot: product.docsRoot,
             sessionId: session.id,
             headRevision: session.headRevision,
@@ -590,13 +661,13 @@ export async function decide(input: {
             await tx
               .update(documents)
               .set({ content: doc.afterContent, version: doc.version + 1, updatedAt: at })
-              .where(eq(documents.id, documentId));
+              .where(and(eq(documents.id, documentId), eq(documents.organizationId, actor.organizationId)));
             await audit(session.id, actor.id, "DOC_PUBLISHED", {
               docPath: doc.path,
               fromVersion: doc.version,
               toVersion: doc.version + 1,
               source: "github_merge",
-            }, at, tx);
+            }, at, tx, actor.organizationId);
           }
         }
         await tx
@@ -611,14 +682,14 @@ export async function decide(input: {
             },
             updatedAt: at,
           })
-          .where(eq(sessions.id, session.id));
+          .where(and(eq(sessions.id, session.id), eq(sessions.organizationId, actor.organizationId)));
         await audit(session.id, actor.id, pullRequest.merged ? "PUBLISHED" : "PULL_REQUEST_OPENED", {
           url: pullRequest.url,
           branch: pullRequest.branch,
           base: pullRequest.baseBranch,
           edits: edits.length,
           merged: pullRequest.merged,
-        }, at, tx);
+        }, at, tx, actor.organizationId);
       } else if (publishDestination === "local_disk") {
         try {
           const result = await publishLocalFiles({
@@ -632,19 +703,19 @@ export async function decide(input: {
             await tx
               .update(documents)
               .set({ content: doc.afterContent, version: doc.version + 1, updatedAt: at })
-              .where(eq(documents.id, documentId));
+              .where(and(eq(documents.id, documentId), eq(documents.organizationId, actor.organizationId)));
             await audit(session.id, actor.id, "DOC_PUBLISHED", {
               docPath: doc.path,
               fromVersion: doc.version,
               toVersion: doc.version + 1,
               source: "local_disk",
-            }, at, tx);
+            }, at, tx, actor.organizationId);
           }
           await tx
             .update(sessions)
             .set({ status: "PUBLISHED", publishedAt: at, updatedAt: at })
-            .where(eq(sessions.id, session.id));
-          await audit(session.id, actor.id, "PUBLISHED", { edits: edits.length, destination: "local_disk" }, at, tx);
+            .where(and(eq(sessions.id, session.id), eq(sessions.organizationId, actor.organizationId)));
+          await audit(session.id, actor.id, "PUBLISHED", { edits: edits.length, destination: "local_disk" }, at, tx, actor.organizationId);
         } catch (error) {
           throw new PublishBlocked(
             error instanceof Error ? error.message : "Local disk publishing failed.",
@@ -655,8 +726,8 @@ export async function decide(input: {
         await tx
           .update(sessions)
           .set({ status: "PUBLISHED", publishedAt: at, updatedAt: at })
-          .where(eq(sessions.id, session.id));
-        await audit(session.id, actor.id, "PUBLISHED", { edits: edits.length }, at, tx);
+          .where(and(eq(sessions.id, session.id), eq(sessions.organizationId, actor.organizationId)));
+        await audit(session.id, actor.id, "PUBLISHED", { edits: edits.length }, at, tx, actor.organizationId);
       }
     });
     if (localPublish.commit) {
@@ -672,7 +743,7 @@ export async function decide(input: {
     }
     if (e instanceof PublishBlocked) {
       // Persist the policy block OUTSIDE the rolled-back transaction.
-      await audit(input.sessionId, actor.id, "POLICY_BLOCKED", e.auditDetail, at);
+      await audit(input.sessionId, actor.id, "POLICY_BLOCKED", e.auditDetail, at, undefined, actor.organizationId);
       return { ok: false, error: e.message };
     }
     throw e;

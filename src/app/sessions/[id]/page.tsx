@@ -1,8 +1,9 @@
 import { notFound } from "next/navigation";
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { auditEvents, documentEdits, documents, products, sessions, users } from "@/db/schema";
 import { ensureWorkspaceBootstrap } from "@/lib/seed";
+import { resolvePageActor } from "@/lib/identity";
 import {
   ReviewConsole,
   type ConsoleAudit,
@@ -18,13 +19,15 @@ export default async function SessionPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+  const actor = await resolvePageActor();
+  if (!actor) return null;
   await ensureWorkspaceBootstrap();
 
   const [row] = await db
     .select({ s: sessions, productName: products.name, productSlug: products.slug })
     .from(sessions)
     .leftJoin(products, eq(sessions.productId, products.id))
-    .where(eq(sessions.id, id));
+    .where(and(eq(sessions.id, id), eq(sessions.organizationId, actor.organizationId)));
   if (!row) notFound();
   const { s } = row;
 
@@ -39,7 +42,7 @@ export default async function SessionPage({
       ? await db
           .select({ id: documents.id, version: documents.version })
           .from(documents)
-          .where(inArray(documents.id, docIds))
+          .where(and(inArray(documents.id, docIds), eq(documents.organizationId, actor.organizationId)))
       : [];
   const versionById = new Map(docRows.map((d) => [d.id, d.version]));
 
@@ -54,10 +57,10 @@ export default async function SessionPage({
     })
     .from(auditEvents)
     .leftJoin(users, eq(auditEvents.actorId, users.id))
-    .where(eq(auditEvents.sessionId, id))
+    .where(and(eq(auditEvents.sessionId, id), eq(auditEvents.organizationId, actor.organizationId)))
     .orderBy(desc(auditEvents.createdAt));
 
-  const allUsers = await db.select().from(users);
+  const allUsers = await db.select().from(users).where(eq(users.organizationId, actor.organizationId));
   const nameOf = (uid: string | null) =>
     uid ? allUsers.find((u) => u.id === uid)?.name ?? null : null;
 

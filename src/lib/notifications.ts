@@ -4,6 +4,8 @@ interface RunCompleteNotification {
   title: string;
   status: string;
   sessionUrl: string;
+  notificationEmail?: string;
+  slackWebhookUrl?: string;
 }
 
 function isDeliverableEmail(value: string): boolean {
@@ -37,10 +39,14 @@ export async function notifyRunComplete({
   title,
   status,
   sessionUrl,
+  notificationEmail,
+  slackWebhookUrl,
 }: RunCompleteNotification): Promise<void> {
   const recipient = toEmail && isDeliverableEmail(toEmail)
     ? toEmail
-    : process.env.NOTIFICATION_EMAIL || "";
+    : notificationEmail && isDeliverableEmail(notificationEmail)
+      ? notificationEmail
+      : process.env.NOTIFICATION_EMAIL || "";
   const apiKey = process.env.RESEND_API_KEY;
   const from = process.env.NOTIFICATION_FROM_EMAIL;
   const errors: string[] = [];
@@ -65,7 +71,7 @@ export async function notifyRunComplete({
       errors.push(error instanceof Error ? error.message : "Email notification failed.");
     }
   }
-  const slackUrl = process.env.SLACK_WEBHOOK_URL;
+  const slackUrl = slackWebhookUrl || process.env.SLACK_WEBHOOK_URL;
   if (slackUrl) {
     try {
       const parsedUrl = new URL(slackUrl);

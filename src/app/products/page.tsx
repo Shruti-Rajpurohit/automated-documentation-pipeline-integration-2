@@ -3,15 +3,21 @@ import { products, toneProfiles } from "@/db/schema";
 import { ensureWorkspaceBootstrap } from "@/lib/seed";
 import { PageHeader } from "@/components/page-header";
 import { ProductManager } from "@/components/product-manager";
+import { eq, inArray } from "drizzle-orm";
+import { resolvePageActor } from "@/lib/identity";
 
 export const dynamic = "force-dynamic";
 
 export default async function ProductsPage() {
+  const actor = await resolvePageActor();
+  if (!actor) return null;
   await ensureWorkspaceBootstrap();
-  const [productRows, tones] = await Promise.all([
-    db.select().from(products).orderBy(products.name),
-    db.select().from(toneProfiles),
-  ]);
+  const productRows = await db.select().from(products)
+    .where(eq(products.organizationId, actor.organizationId)).orderBy(products.name);
+  const tones = productRows.length
+    ? await db.select().from(toneProfiles)
+        .where(inArray(toneProfiles.productId, productRows.map((product) => product.id)))
+    : [];
   return (
     <div>
       <PageHeader

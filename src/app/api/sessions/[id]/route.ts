@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { auditEvents, documentEdits, sessions } from "@/db/schema";
@@ -17,7 +17,8 @@ export async function DELETE(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  if (!(await resolveRequestActor(req))) {
+  const actor = await resolveRequestActor(req);
+  if (!actor) {
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
   const { id } = await params;
@@ -26,7 +27,7 @@ export async function DELETE(
       const [session] = await tx
         .select({ id: sessions.id, status: sessions.status })
         .from(sessions)
-        .where(eq(sessions.id, id))
+        .where(and(eq(sessions.id, id), eq(sessions.organizationId, actor.organizationId)))
         .for("update");
       if (!session) return { error: "Session not found.", status: 404 };
       if (!DELETABLE_STATUSES.includes(session.status)) {
@@ -36,8 +37,12 @@ export async function DELETE(
         };
       }
       await tx.delete(documentEdits).where(eq(documentEdits.sessionId, id));
-      await tx.delete(auditEvents).where(eq(auditEvents.sessionId, id));
-      await tx.delete(sessions).where(eq(sessions.id, id));
+      await tx.delete(auditEvents).where(and(
+        eq(auditEvents.sessionId, id), eq(auditEvents.organizationId, actor.organizationId)
+      ));
+      await tx.delete(sessions).where(and(
+        eq(sessions.id, id), eq(sessions.organizationId, actor.organizationId)
+      ));
       return { status: 204 };
     });
     if ("error" in deleted) {

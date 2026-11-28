@@ -61,8 +61,8 @@ npm run build && npm start
 1. Open **Products → Add product**. Provide a name and a source GitHub URL or
    an absolute local checkout path inside `REPOSITORY_ROOTS` (default:
    `./repos`). Documentation can share the source repo or use a separate repo.
-2. Select **Sync documentation** to import Markdown, MDX, RST, and AsciiDoc
-   files to the database corpus.
+2. Select **Sync documentation** to import Markdown, MDX, RST, AsciiDoc, and
+   OpenAPI/Swagger YAML or JSON files to the database corpus.
 3. Open **New run** and choose **Local Git**, **GitHub compare**, or **Paste
    diff**. Supply revisions/context, choose a provider, and run the pipeline.
 4. Review the evidence-linked proposal and edit drafts if needed, then approve
@@ -71,8 +71,15 @@ npm run build && npm start
 5. Inspect the session and **Activity** for the result and audit trail.
 
 Roles: **Writer** (create/edit) · **Reviewer** (edit/approve/reject/publish) ·
-**Approver** (approve/publish). The sidebar switcher simulates the SSO/identity
-layer; server routes enforce the gates.
+**Approver** (edit/approve/reject/publish). Demo role switching is available
+only in development or when explicitly enabled for an evaluation deployment;
+production users sign in with email/password or the configured SSO proxy.
+
+Create a workspace from the sign-in screen. New workspaces receive 10 trial
+runs and are isolated from other organizations. Approvers can add team members
+and configure encrypted GitHub, OpenRouter, Ollama, Slack, and email settings
+from **Settings**. See **Plans & Credits** for current usage and **Help & Guide**
+for onboarding and troubleshooting.
 
 ## Drafting providers
 
@@ -198,16 +205,18 @@ docker compose up --build
 
   Generate deployment secrets rather than using the placeholders in `.env.example`
   (for example, `openssl rand -hex 32`); configure `SSO_PROXY_SECRET` to match
-  your trusted identity proxy, and set `POSTGRES_PASSWORD` consistently with the
-  Compose database URL. Compose defaults to SSO mode; only set `DOCLINE_AUTH_MODE=demo` and
-`DOCLINE_DEMO_MODE=1` for isolated evaluation deployments.
-  Provision SSO users and roles in the web `users` table before they sign in.
+  your trusted identity proxy when using SSO, and set `POSTGRES_PASSWORD` consistently with the
+  Compose database URL. Compose defaults to email/password sign-in; set
+  `DOCLINE_AUTH_MODE=sso` when using a trusted SSO proxy. Only set
+  `DOCLINE_DEMO_MODE=1` for isolated evaluation deployments.
+  Users can create a workspace or be invited by an Approver; SSO users and roles
+  may also be provisioned directly in the web `users` table.
   Compose runs **web** on `:3000` and PostgreSQL on loopback port `5433` by
   default. Configure each product's docs repository and root through **Products**
   before production publishing.
 
-**Operational responsibilities:** keep each installation isolated as a
-  single-tenant deployment, back up PostgreSQL, and define retention for
+**Operational responsibilities:** keep each organization within its tenant
+boundary, back up PostgreSQL, and define retention for
   completed/failed jobs and review records. Jobs retry up to five times and
   recover expired worker leases. Optional completion notifications can use
   Resend and Slack; configure them with the variables in `.env.example`.

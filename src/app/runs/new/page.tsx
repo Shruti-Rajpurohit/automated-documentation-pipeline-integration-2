@@ -4,12 +4,19 @@ import { ensureWorkspaceBootstrap } from "@/lib/seed";
 import { PageHeader } from "@/components/page-header";
 import { LaunchForm } from "@/components/launch-form";
 import Link from "next/link";
+import { eq } from "drizzle-orm";
+import { resolvePageActor } from "@/lib/identity";
+import { credentialsForOrganization } from "@/lib/org-settings";
 
 export const dynamic = "force-dynamic";
 
 export default async function NewRunPage() {
+  const actor = await resolvePageActor();
+  if (!actor) return null;
   await ensureWorkspaceBootstrap();
-  const productRows = await db.select().from(products);
+  const productRows = await db.select().from(products)
+    .where(eq(products.organizationId, actor.organizationId));
+  const credentials = await credentialsForOrganization(actor.organizationId);
   if (productRows.length === 0) {
     return (
       <div>
@@ -40,7 +47,7 @@ export default async function NewRunPage() {
           defaultProvider: p.defaultProvider,
           defaultModel: p.defaultModel,
         }))}
-        openrouterAvailable={Boolean(process.env.OPENROUTER_API_KEY)}
+        openrouterAvailable={Boolean(credentials.openrouterApiKey)}
       />
     </div>
   );

@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { products } from "@/db/schema";
 import { resolveRequestActor } from "@/lib/identity";
 import { resolveRepositoryPath } from "@/lib/pipeline/docs";
 import { readRequestBodyText } from "@/lib/request-body";
+import { credentialsForOrganization } from "@/lib/org-settings";
 
 export const dynamic = "force-dynamic";
 const execFileAsync = promisify(execFile);
@@ -33,14 +34,14 @@ function githubRepository(value: string) {
   };
 }
 
-async function githubDiff(productUrl: string, base: string, head: string): Promise<string> {
+async function githubDiff(productUrl: string, base: string, head: string, token: string): Promise<string> {
   const { owner, name, api } = githubRepository(productUrl);
   const response = await fetch(
     `${api}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
     {
       headers: {
         accept: "application/vnd.github.diff",
-        ...(process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
         "x-github-api-version": "2022-11-28",
       },
       signal: AbortSignal.timeout(20_000),
@@ -67,9 +68,12 @@ async function githubDiff(productUrl: string, base: string, head: string): Promi
 }
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  if (!(await resolveRequestActor(req))) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  const actor = await resolveRequestActor(req);
+  if (!actor) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   const { id } = await params;
-  const [product] = await db.select().from(products).where(eq(products.id, id));
+  const [product] = await db.select().from(products).where(and(
+    eq(products.id, id), eq(products.organizationId, actor.organizationId)
+  ));
   if (!product) return NextResponse.json({ error: "Product not found." }, { status: 404 });
   const rawBody = await readRequestBodyText(req, 8_000);
   if (rawBody === null) {
@@ -106,7 +110,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       diff = result.stdout.toString("utf8");
     } else {
       if (!product.sourceRepoUrl) throw new Error("Configure sourceRepoUrl to compare GitHub revisions.");
-      diff = await githubDiff(product.sourceRepoUrl, body.baseRevision, body.headRevision);
+      const credentials = await credentialsForOrganization(actor.organizationId);
+      diff = await githubDiff(product.sourceRepoUrl, body.baseRevision, body.headRevision, credentials.githubToken);
     }
     return NextResponse.json({ diff, bytes: Buffer.byteLength(diff, "utf8") });
   } catch (error) {

@@ -11,6 +11,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   BookOpen,
+  CircleDollarSign,
+  HelpCircle,
   Menu,
   History,
   LayoutDashboard,
@@ -45,6 +47,7 @@ const RoleContext = createContext<{
   role: Role | null;
   demoUsers: IdentityUser[];
   mode: "demo" | "sso";
+  demoAllowed: boolean;
   loading: boolean;
   signIn: (userId: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -53,6 +56,7 @@ const RoleContext = createContext<{
   role: null,
   demoUsers: [],
   mode: "demo",
+  demoAllowed: false,
   loading: true,
   signIn: async () => {},
   signOut: async () => {},
@@ -66,6 +70,8 @@ const NAV = [
   { href: "/products", label: "Products", icon: Package },
   { href: "/docs", label: "Documentation", icon: BookOpen },
   { href: "/activity", label: "Activity", icon: History },
+  { href: "/billing", label: "Plans & Credits", icon: CircleDollarSign },
+  { href: "/help", label: "Help & Guide", icon: HelpCircle },
   { href: "/settings", label: "Settings", icon: Settings2 },
 ];
 
@@ -100,6 +106,7 @@ export function Shell({
   const [actor, setActor] = useState<IdentityUser | null>(null);
   const [demoUsers, setDemoUsers] = useState<IdentityUser[]>([]);
   const [mode, setMode] = useState<"demo" | "sso">("demo");
+  const [demoAllowed, setDemoAllowed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -132,11 +139,12 @@ export function Shell({
     let cancelled = false;
     fetch("/api/identity")
       .then((r) => r.json())
-      .then((data: { actor: IdentityUser | null; mode: "demo" | "sso"; demoUsers?: IdentityUser[] }) => {
+      .then((data: { actor: IdentityUser | null; mode: "demo" | "sso"; demoUsers?: IdentityUser[]; demoAllowed?: boolean }) => {
         if (cancelled) return;
         setActor(data.actor);
         setMode(data.mode ?? "demo");
         setDemoUsers(data.demoUsers ?? []);
+        setDemoAllowed(data.demoAllowed === true);
         setLoading(false);
       })
       .catch(() => !cancelled && setLoading(false));
@@ -165,7 +173,7 @@ export function Shell({
   const role = (actor?.role as Role | null) ?? null;
 
   return (
-    <RoleContext.Provider value={{ actor, role, demoUsers, mode, loading, signIn, signOut }}>
+    <RoleContext.Provider value={{ actor, role, demoUsers, mode, demoAllowed, loading, signIn, signOut }}>
       <div className="min-h-screen bg-ink">
         {mobileNavOpen && (
           <button
@@ -236,12 +244,13 @@ export function Shell({
               <span className="theme-icon-dark-mode"><Moon size={14} /></span>
               <span>Toggle theme</span>
             </button>
-            <div className="mb-2 flex items-center gap-1.5 px-1">
+            {demoAllowed && <div className="mb-2 flex items-center gap-1.5 px-1">
               <ShieldCheck size={12} className="text-fog" />
               <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-fog">
                 {mode === "sso" ? "SSO identity" : "Sign in as"}
               </span>
-            </div>
+            </div>}
+            {demoAllowed && <>
             <div className="rounded-xl border border-hairline bg-panel-2 p-1">
               {ROLE_ORDER.map((r) => {
                 const candidates = demoUsers.filter((u) => u.role === r);
@@ -269,6 +278,7 @@ export function Shell({
                 );
               })}
             </div>
+            </>}
             <div className="mt-3 px-1 pb-1">
               {actor ? (
                 <>

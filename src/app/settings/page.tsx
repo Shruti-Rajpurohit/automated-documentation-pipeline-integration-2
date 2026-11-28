@@ -2,6 +2,9 @@ import { Check, Cloud, Cpu, KeyRound, ShieldCheck, Terminal, Webhook, X } from "
 import { PageHeader } from "@/components/page-header";
 import { Reveal } from "@/components/ui";
 import { CopyButton } from "@/components/copy-button";
+import { TeamMemberForm, WorkspaceIntegrations } from "@/components/workspace-settings";
+import { resolvePageActor } from "@/lib/identity";
+import { credentialsForOrganization } from "@/lib/org-settings";
 
 export const dynamic = "force-dynamic";
 
@@ -14,8 +17,11 @@ const MATRIX: { action: string; WRITER: boolean; REVIEWER: boolean; APPROVER: bo
   { action: "Decide on your own run", WRITER: false, REVIEWER: false, APPROVER: false },
 ];
 
-export default function SettingsPage() {
-  const openrouter = Boolean(process.env.OPENROUTER_API_KEY);
+export default async function SettingsPage() {
+  const actor = await resolvePageActor();
+  if (!actor) return null;
+  const credentials = await credentialsForOrganization(actor.organizationId);
+  const openrouter = Boolean(credentials.openrouterApiKey);
   const curl = `curl -X POST $HOST/api/runs \\
   -H "content-type: application/json" \\
   -H "authorization: Bearer $PIPELINE_API_TOKEN" \\
@@ -38,6 +44,11 @@ export default function SettingsPage() {
         sub="Drafting providers, review policy, and integration surface."
       />
 
+      <div className="mb-5 space-y-4">
+        <WorkspaceIntegrations />
+        <TeamMemberForm />
+      </div>
+
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <Reveal delay={0.05}>
           <div className="card h-full p-5">
@@ -50,7 +61,7 @@ export default function SettingsPage() {
               <div>
                 <div className="text-[13px] font-medium text-snow">Ollama local models</div>
                 <p className="mt-0.5 max-w-sm text-[12px] leading-relaxed text-fog">
-                  Configure OLLAMA_URL on the server. Available models appear in the run form.
+                  Configure an organization Ollama URL in Workspace Integrations. Available models appear in the run form.
                 </p>
               </div>
             </div>
@@ -182,8 +193,8 @@ export default function SettingsPage() {
               </tbody>
             </table>
             <p className="mt-3 text-[11.5px] leading-relaxed text-fog">
-              In production, identity arrives from your SSO proxy. This demo workspace simulates
-              roles from the sidebar switcher.
+              Users sign in with workspace credentials or through a configured SSO proxy.
+              Demo role switching is disabled in production unless explicitly enabled.
             </p>
           </div>
         </Reveal>

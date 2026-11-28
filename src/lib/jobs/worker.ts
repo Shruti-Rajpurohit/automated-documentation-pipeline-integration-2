@@ -1,12 +1,14 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db, pool } from "@/db";
 import { products, sessions, users } from "@/db/schema";
 import type { Actor } from "@/lib/identity";
 import { runPipeline, serverActorByRole } from "@/lib/actions";
 import { notifyRunComplete } from "@/lib/notifications";
+import { credentialsForOrganization } from "@/lib/org-settings";
 
 type QueueRow = {
   id: string;
+  organization_id: string;
   job_type: string;
   payload: Record<string, unknown>;
   attempts: number;
@@ -27,14 +29,14 @@ function requiredString(payload: Record<string, unknown>, key: string): string {
   return value;
 }
 
-function reportJobProgress(jobId: string): (stage: string) => Promise<void> {
+function reportJobProgress(jobId: string, organizationId: string): (stage: string) => Promise<void> {
   return async (stage) => {
     try {
       await pool.query(
         `UPDATE pipeline_jobs
          SET result = jsonb_build_object('stage', $2), updated_at = now()
-         WHERE id = $1 AND status = 'RUNNING'`,
-        [jobId, stage]
+         WHERE id = $1 AND status = 'RUNNING' AND organization_id = $3`,
+        [jobId, stage, organizationId]
       );
     } catch (error) {
       console.error("[docline] pipeline job progress update failed", {
@@ -63,7 +65,7 @@ async function claimJob(): Promise<QueueRow | null> {
         updated_at = now()
     FROM candidate
     WHERE job.id = candidate.id
-    RETURNING job.id, job.job_type, job.payload, job.attempts
+    RETURNING job.id, job.organization_id, job.job_type, job.payload, job.attempts
   `);
   return result.rows[0] ?? null;
 }
@@ -73,9 +75,15 @@ async function executeJob(job: QueueRow): Promise<{ sessionId: string; status: s
     const payload = job.payload;
     const actorId = requiredString(payload, "actorId");
     const [actorRow] = await db
-      .select({ id: users.id, name: users.name, role: users.role, email: users.email })
+      .select({
+        id: users.id,
+        organizationId: users.organizationId,
+        name: users.name,
+        role: users.role,
+        email: users.email,
+      })
       .from(users)
-      .where(eq(users.id, actorId));
+      .where(and(eq(users.id, actorId), eq(users.organizationId, job.organization_id)));
     if (!actorRow) throw new Error("The run's user identity no longer exists.");
     const actor: Actor = actorRow;
     return runPipeline({
@@ -91,15 +99,15 @@ async function executeJob(job: QueueRow): Promise<{ sessionId: string; status: s
       title: typeof payload.title === "string" ? payload.title : undefined,
       truncated: payload.truncated === true,
       auditMode: payload.auditMode === "deep" ? "deep" : "standard",
-      onProgress: reportJobProgress(job.id),
+      onProgress: reportJobProgress(job.id, job.organization_id),
     });
   }
   if (job.job_type !== "github_push") {
     throw new Error(`Unsupported queued job type: ${job.job_type}`);
   }
   const payload = job.payload;
-  const actor = await serverActorByRole("WRITER");
-  if (!actor) throw new Error("No writer identity is provisioned for webhook runs");
+  const actor = await serverActorByRole("SYSTEM", job.organization_id);
+  if (!actor) throw new Error("No system identity is provisioned for webhook runs");
   return runPipeline({
     productId: requiredString(payload, "productId"),
     baseRevision: requiredString(payload, "baseRevision"),
@@ -113,7 +121,7 @@ async function executeJob(job: QueueRow): Promise<{ sessionId: string; status: s
     title: requiredString(payload, "title"),
     deliveryId: requiredString(payload, "deliveryId"),
     truncated: payload.truncated === true,
-    onProgress: reportJobProgress(job.id),
+    onProgress: reportJobProgress(job.id, job.organization_id),
   });
 }
 
@@ -129,19 +137,27 @@ async function sendCompletionNotification(
       })
       .from(sessions)
       .leftJoin(products, eq(sessions.productId, products.id))
-      .where(eq(sessions.id, result.sessionId));
+      .where(and(
+        eq(sessions.id, result.sessionId),
+        eq(sessions.organizationId, job.organization_id)
+      ));
     if (!session) throw new Error("Completed pipeline session was not found for notification.");
     const actorId = typeof job.payload.actorId === "string" ? job.payload.actorId : null;
     const [actor] = actorId
-      ? await db.select({ email: users.email }).from(users).where(eq(users.id, actorId))
+      ? await db.select({ email: users.email }).from(users).where(and(
+          eq(users.id, actorId), eq(users.organizationId, job.organization_id)
+        ))
       : [];
+    const credentials = await credentialsForOrganization(job.organization_id);
     const baseUrl = (process.env.APP_BASE_URL || "http://localhost:3000").replace(/\/+$/, "");
     await notifyRunComplete({
-      toEmail: actor?.email,
+      toEmail: credentials.notificationEmail || actor?.email,
       productName: session.productName || "Docline",
       title: session.title,
       status: result.status,
       sessionUrl: `${baseUrl}/sessions/${encodeURIComponent(result.sessionId)}`,
+      notificationEmail: credentials.notificationEmail,
+      slackWebhookUrl: credentials.slackWebhookUrl,
     });
   } catch (error) {
     console.error("[docline] run completion notification failed", {
@@ -172,8 +188,8 @@ async function runWorker(): Promise<void> {
       void pool.query(
         `UPDATE pipeline_jobs
          SET locked_at = now(), updated_at = now()
-         WHERE id = $1 AND status = 'RUNNING'`,
-        [job.id]
+         WHERE id = $1 AND status = 'RUNNING' AND organization_id = $2`,
+        [job.id, job.organization_id]
       ).catch((error: unknown) => {
         console.error("[docline] pipeline job heartbeat failed", {
           jobId: job.id,
@@ -187,14 +203,14 @@ async function runWorker(): Promise<void> {
         `UPDATE pipeline_jobs
          SET status = 'COMPLETED', result = $2::jsonb, locked_at = NULL,
              last_error = NULL, updated_at = now()
-         WHERE id = $1`,
-        [job.id, JSON.stringify(result)]
+         WHERE id = $1 AND organization_id = $3`,
+        [job.id, JSON.stringify(result), job.organization_id]
       );
       await sendCompletionNotification(job, result);
     } catch (error) {
       const errorType = error instanceof Error ? error.name : "unknown";
       const errorMessage = error instanceof Error ? error.message : "Unknown job execution error";
-      const failed = job.attempts >= MAX_ATTEMPTS;
+      const failed = job.attempts >= MAX_ATTEMPTS || errorMessage.includes("No run credits remaining");
       const delaySeconds = Math.min(300, 2 ** job.attempts * 5);
       await pool.query(
         `UPDATE pipeline_jobs
@@ -202,8 +218,8 @@ async function runWorker(): Promise<void> {
              available_at = CASE WHEN $2 = 'QUEUED'
                THEN now() + ($3 * interval '1 second') ELSE available_at END,
              locked_at = NULL, last_error = $4, updated_at = now()
-         WHERE id = $1`,
-        [job.id, failed ? "FAILED" : "QUEUED", delaySeconds, errorMessage.slice(0, 1000)]
+         WHERE id = $1 AND organization_id = $5`,
+        [job.id, failed ? "FAILED" : "QUEUED", delaySeconds, errorMessage.slice(0, 1000), job.organization_id]
       );
       console.error("[docline] pipeline job failed", {
         jobId: job.id,

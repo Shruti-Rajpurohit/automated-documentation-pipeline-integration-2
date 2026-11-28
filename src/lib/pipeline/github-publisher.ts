@@ -8,9 +8,10 @@ interface GitHubRepository {
   owner: string;
   name: string;
   apiBase: string;
+  token: string;
 }
 
-function repositoryDetails(repoUrl: string): GitHubRepository {
+function repositoryDetails(repoUrl: string, token: string): GitHubRepository {
   let url: URL;
   try {
     const sshRemote = /^git@([^:]+):(.+?)(?:\.git)?$/.exec(repoUrl);
@@ -33,7 +34,29 @@ function repositoryDetails(repoUrl: string): GitHubRepository {
       ? "https://api.github.com"
       : `${url.origin}/api/v3`
   );
-  return { owner, name, apiBase };
+  return { owner, name, apiBase, token: token.trim() };
+}
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function resilientFetch(url: string, init: RequestInit): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fetch(url, init);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error("[docline] GitHub request network failure", {
+        message,
+        cause: error instanceof Error ? error.cause : undefined,
+      });
+      const retryable = error instanceof TypeError || /fetch failed/i.test(message);
+      if (attempt === 0 && retryable) {
+        await delay(1_500);
+        continue;
+      }
+      throw new Error(`GitHub publishing request failed (${message}).`);
+    }
+  }
 }
 
 async function githubRequest<T>(
@@ -41,23 +64,17 @@ async function githubRequest<T>(
   path: string,
   init: RequestInit = {}
 ): Promise<T> {
-  const token = process.env.GITHUB_TOKEN;
-  if (!token) throw new Error("GITHUB_TOKEN is required to create documentation pull requests.");
-  let response: Response;
-  try {
-    response = await fetch(`${repository.apiBase}${path}`, {
-      ...init,
-      signal: AbortSignal.timeout(15_000),
-      headers: {
-        accept: "application/vnd.github+json",
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        "x-github-api-version": "2022-11-28",
-      },
-    });
-  } catch (error) {
-    throw new Error(`GitHub publishing request failed (${error instanceof Error ? error.name : "unknown"}).`);
-  }
+  if (!repository.token) throw new Error("A GitHub token is required to create documentation pull requests.");
+  const response = await resilientFetch(`${repository.apiBase}${path}`, {
+    ...init,
+    signal: AbortSignal.timeout(15_000),
+    headers: {
+      accept: "application/vnd.github+json",
+      authorization: `Bearer ${repository.token}`,
+      "content-type": "application/json",
+      "x-github-api-version": "2022-11-28",
+    },
+  });
   if (!response.ok) {
     throw new Error(
       `GitHub publishing request failed with status ${response.status} on ${init.method || "GET"} ${path} — verify the repository URL, file path, and fine-grained token repository access.`
@@ -78,6 +95,7 @@ export async function createDocumentationPullRequest(input: {
   repoUrl: string;
   docsRoot: string;
   sessionId: string;
+  token?: string;
   headRevision: string;
   title: string;
   files: GitHubFileUpdate[];
@@ -100,7 +118,7 @@ export async function createDocumentationPullRequest(input: {
   );
   if (totalBytes > 500_000) throw new Error("Documentation patch exceeds the 500 KB publishing limit.");
 
-  const repository = repositoryDetails(input.repoUrl);
+  const repository = repositoryDetails(input.repoUrl, input.token || process.env.GITHUB_TOKEN || "");
   const apiRoot = `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}`;
   const metadata = await githubRequest<{ default_branch: string }>(repository, apiRoot);
   const baseBranch = metadata.default_branch;
@@ -165,11 +183,11 @@ export async function createDocumentationPullRequest(input: {
   });
 
   const refPath = `${apiRoot}/git/ref/heads/${encodeURIComponent(branch)}`;
-  const refResponse = await fetch(`${repository.apiBase}${refPath}`, {
+  const refResponse = await resilientFetch(`${repository.apiBase}${refPath}`, {
     method: "GET",
     headers: {
       accept: "application/vnd.github+json",
-      authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
+      authorization: `Bearer ${repository.token}`,
       "x-github-api-version": "2022-11-28",
     },
     signal: AbortSignal.timeout(15_000),

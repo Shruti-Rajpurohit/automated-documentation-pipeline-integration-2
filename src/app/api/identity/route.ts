@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { asc } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import {
@@ -19,12 +19,20 @@ export async function GET(req: Request) {
     !isSsoMode() &&
     (process.env.NODE_ENV !== "production" || process.env.DOCLINE_DEMO_MODE === "1");
   if (demoAllowed) {
-    demoUsers = await db
+    const query = db
       .select({ id: users.id, name: users.name, role: users.role })
       .from(users)
       .orderBy(asc(users.name));
+    demoUsers = await (actor
+      ? query.where(eq(users.organizationId, actor.organizationId))
+      : query.where(eq(users.organizationId, "org-default")));
   }
-  return NextResponse.json({ actor, mode: isSsoMode() ? "sso" : "demo", demoUsers });
+  return NextResponse.json({
+    actor,
+    mode: isSsoMode() ? "sso" : "demo",
+    demoUsers,
+    demoAllowed,
+  });
 }
 
 /** POST { userId }: sign in as an existing workspace user (demo mode only).
@@ -49,9 +57,11 @@ export async function POST(req: Request) {
   } catch {
     /* fall through */
   }
+  const actor = await resolveRequestActor(req);
   const rows = await db
     .select({ id: users.id, name: users.name, role: users.role })
-    .from(users);
+    .from(users)
+    .where(eq(users.organizationId, actor?.organizationId ?? "org-default"));
   const user = rows.find((u) => u.id === userId);
   if (!user) {
     return NextResponse.json({ error: "Unknown user." }, { status: 401 });

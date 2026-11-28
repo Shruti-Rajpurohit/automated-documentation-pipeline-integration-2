@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { pipelineJobs } from "@/db/schema";
@@ -10,7 +10,8 @@ export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  if (!(await resolveRequestActor(req))) {
+  const actor = await resolveRequestActor(req);
+  if (!actor) {
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
   const { id } = await params;
@@ -25,7 +26,7 @@ export async function GET(
       updatedAt: pipelineJobs.updatedAt,
     })
     .from(pipelineJobs)
-    .where(eq(pipelineJobs.id, id));
+    .where(and(eq(pipelineJobs.id, id), eq(pipelineJobs.organizationId, actor.organizationId)));
   if (!job) return NextResponse.json({ error: "Job not found." }, { status: 404 });
   return NextResponse.json(job);
 }

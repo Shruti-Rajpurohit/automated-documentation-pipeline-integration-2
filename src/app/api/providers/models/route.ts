@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
 import { resolveRequestActor } from "@/lib/identity";
+import { credentialsForOrganization } from "@/lib/org-settings";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
-  if (!(await resolveRequestActor(req))) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  const ollamaUrl = (process.env.OLLAMA_URL || "http://127.0.0.1:11434").replace(/\/+$/, "");
+  const actor = await resolveRequestActor(req);
+  if (!actor) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  const credentials = await credentialsForOrganization(actor.organizationId);
+  const ollamaUrl = credentials.ollamaUrl.replace(/\/+$/, "");
   let ollama: { available: boolean; models: string[]; error?: string } = {
     available: false,
     models: [],
@@ -21,7 +24,7 @@ export async function GET(req: Request) {
   return NextResponse.json({
     ollama,
     openrouter: {
-      configured: Boolean(process.env.OPENROUTER_API_KEY),
+      configured: Boolean(credentials.openrouterApiKey),
       models: ["google/gemini-2.5-flash", "anthropic/claude-3.7-sonnet", "openai/gpt-4.1"],
     },
     deterministic: true,

@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { products } from "@/db/schema";
 import { resolveRequestActor } from "@/lib/identity";
+import { credentialsForOrganization } from "@/lib/org-settings";
 import { resolveRepositoryPath } from "@/lib/pipeline/docs";
 
 export const dynamic = "force-dynamic";
@@ -25,11 +26,11 @@ function githubRepository(value: string) {
   };
 }
 
-async function githubList<T>(url: string): Promise<T> {
+async function githubList<T>(url: string, token: string): Promise<T> {
   const response = await fetch(url, {
     headers: {
       accept: "application/vnd.github+json",
-      ...(process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
       "x-github-api-version": "2022-11-28",
     },
     signal: AbortSignal.timeout(15_000),
@@ -39,9 +40,12 @@ async function githubList<T>(url: string): Promise<T> {
 }
 
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  if (!(await resolveRequestActor(req))) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  const actor = await resolveRequestActor(req);
+  if (!actor) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   const { id } = await params;
-  const [product] = await db.select().from(products).where(eq(products.id, id));
+  const [product] = await db.select().from(products).where(and(
+    eq(products.id, id), eq(products.organizationId, actor.organizationId)
+  ));
   if (!product) return NextResponse.json({ error: "Product not found." }, { status: 404 });
   try {
     const requestedSource = new URL(req.url).searchParams.get("source");
@@ -69,11 +73,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     }
     if (!product.sourceRepoUrl) return NextResponse.json({ error: "Configure a source GitHub URL." }, { status: 422 });
     const { owner, name, api } = githubRepository(product.sourceRepoUrl);
+    const credentials = await credentialsForOrganization(actor.organizationId);
     const root = `${api}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
     const [branches, tags, commits] = await Promise.all([
-      githubList<{ name: string }[]>(`${root}/branches?per_page=100`),
-      githubList<{ name: string }[]>(`${root}/tags?per_page=100`),
-      githubList<{ sha: string; commit: { message: string } }[]>(`${root}/commits?per_page=10`),
+      githubList<{ name: string }[]>(`${root}/branches?per_page=100`, credentials.githubToken),
+      githubList<{ name: string }[]>(`${root}/tags?per_page=100`, credentials.githubToken),
+      githubList<{ sha: string; commit: { message: string } }[]>(`${root}/commits?per_page=10`, credentials.githubToken),
     ]);
     return NextResponse.json({
       refs: [...branches.map((item) => item.name), ...tags.map((item) => item.name)],

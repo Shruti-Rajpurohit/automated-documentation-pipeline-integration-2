@@ -12,6 +12,7 @@ import {
 } from "@/db/schema";
 import { uid } from "@/lib/actions";
 import { readRequestBodyText } from "@/lib/request-body";
+import { credentialsForOrganization } from "@/lib/org-settings";
 
 /** "https://github.com/Org/Relay.git" → "org/relay". No wildcards, no LIKE. */
 function normalizeRepoRef(value: string): string {
@@ -32,6 +33,7 @@ function normalizeRepoRef(value: string): string {
 function matchProductByRepo(
   all: {
     id: string;
+    organizationId: string;
     name: string;
     sourceRepoUrl: string;
     docsRepoUrl?: string;
@@ -42,7 +44,7 @@ function matchProductByRepo(
   docsRepository = false
 ) {
   const target = fullName.toLowerCase();
-  return all.find((p) => {
+  return all.filter((p) => {
     const ref = normalizeRepoRef(
       docsRepository ? p.docsRepoUrl || p.sourceRepoUrl : p.sourceRepoUrl
     );
@@ -104,9 +106,8 @@ interface PullRequestPayload {
 }
 
 /** Fetch the unified diff for before...after from the GitHub compare API. */
-async function fetchCompareDiff(fullName: string, before: string, head: string) {
+async function fetchCompareDiff(fullName: string, before: string, head: string, token: string) {
   const apiBase = process.env.GITHUB_API_BASE?.replace(/\/+$/, "") || "https://api.github.com";
-  const token = process.env.GITHUB_TOKEN;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 20_000);
   try {
@@ -215,12 +216,17 @@ export async function POST(req: Request) {
     const all = await db
       .select({
         id: products.id,
+        organizationId: products.organizationId,
         name: products.name,
         sourceRepoUrl: products.sourceRepoUrl,
         docsRepoUrl: products.docsRepoUrl,
       })
       .from(products);
-    const product = matchProductByRepo(all, fullName, true);
+    const matches = matchProductByRepo(all, fullName, true);
+    if (matches.length > 1) {
+      return NextResponse.json({ status: "error", message: "Repository is mapped to multiple workspaces." }, { status: 409 });
+    }
+    const product = matches[0];
     if (!product) {
       return NextResponse.json({ status: "ignored", message: "Documentation repository is not mapped" });
     }
@@ -228,7 +234,10 @@ export async function POST(req: Request) {
     const [session] = await db
       .select({ id: sessions.id, productId: sessions.productId, status: sessions.status, proposal: sessions.proposal })
       .from(sessions)
-      .where(eq(sessions.id, sessionId));
+      .where(and(
+        eq(sessions.id, sessionId),
+        eq(sessions.organizationId, product.organizationId)
+      ));
     const proposal = session?.proposal as { pullRequestBranch?: string; pullRequestUrl?: string } | null;
     if (
       !session ||
@@ -245,7 +254,11 @@ export async function POST(req: Request) {
       const [lockedSession] = await tx
         .select({ id: sessions.id, status: sessions.status })
         .from(sessions)
-        .where(and(eq(sessions.id, session.id), eq(sessions.status, "PR_OPEN")))
+        .where(and(
+          eq(sessions.id, session.id),
+          eq(sessions.organizationId, product.organizationId),
+          eq(sessions.status, "PR_OPEN")
+        ))
         .for("update");
       if (!lockedSession) return;
 
@@ -264,7 +277,10 @@ export async function POST(req: Request) {
           const [doc] = await tx
             .select()
             .from(documents)
-            .where(eq(documents.id, edit.documentId))
+            .where(and(
+              eq(documents.id, edit.documentId),
+              eq(documents.organizationId, product.organizationId)
+            ))
             .for("update");
           if (!doc || doc.version !== edit.docVersion) {
             conflicts.push(edit.docPath);
@@ -291,9 +307,13 @@ export async function POST(req: Request) {
           await tx
             .update(documents)
             .set({ content: doc.content, version: doc.version + 1, updatedAt: mergedAt })
-            .where(eq(documents.id, documentId));
+            .where(and(
+              eq(documents.id, documentId),
+              eq(documents.organizationId, product.organizationId)
+            ));
           await tx.insert(auditEvents).values({
             id: uid(),
+            organizationId: product.organizationId,
             sessionId: session.id,
             actorId: null,
             action: "DOC_PUBLISHED",
@@ -309,6 +329,7 @@ export async function POST(req: Request) {
       } else {
         await tx.insert(auditEvents).values({
           id: uid(),
+          organizationId: product.organizationId,
           sessionId: session.id,
           actorId: null,
           action: "DOC_SYNC_SKIPPED",
@@ -320,11 +341,16 @@ export async function POST(req: Request) {
       const updated = await tx
         .update(sessions)
         .set({ status: "PUBLISHED", publishedAt: mergedAt, updatedAt: mergedAt })
-        .where(and(eq(sessions.id, session.id), eq(sessions.status, "PR_OPEN")))
+        .where(and(
+          eq(sessions.id, session.id),
+          eq(sessions.organizationId, product.organizationId),
+          eq(sessions.status, "PR_OPEN")
+        ))
         .returning({ id: sessions.id });
       if (updated.length > 0) {
         await tx.insert(auditEvents).values({
           id: uid(),
+          organizationId: product.organizationId,
           sessionId: session.id,
           actorId: null,
           action: "PUBLISHED",
@@ -361,6 +387,7 @@ export async function POST(req: Request) {
   const all = await db
     .select({
       id: products.id,
+      organizationId: products.organizationId,
       name: products.name,
       sourceRepoUrl: products.sourceRepoUrl,
       docsRepoUrl: products.docsRepoUrl,
@@ -368,7 +395,11 @@ export async function POST(req: Request) {
       defaultModel: products.defaultModel,
     })
     .from(products);
-  const product = matchProductByRepo(all, fullName);
+  const matches = matchProductByRepo(all, fullName);
+  if (matches.length > 1) {
+    return NextResponse.json({ status: "error", message: "Repository is mapped to multiple workspaces." }, { status: 409 });
+  }
+  const product = matches[0];
   if (!product) {
     return NextResponse.json({
       status: "ignored",
@@ -376,7 +407,8 @@ export async function POST(req: Request) {
     });
   }
 
-  const fetched = await fetchCompareDiff(fullName, before, afterTail);
+  const credentials = await credentialsForOrganization(product.organizationId);
+  const fetched = await fetchCompareDiff(fullName, before, afterTail, credentials.githubToken);
   if ("error" in fetched) {
     return NextResponse.json(
       { status: "error", message: `Could not resolve release diff: ${fetched.error}` },
@@ -413,6 +445,7 @@ export async function POST(req: Request) {
   const jobId = uid();
   await db.insert(pipelineJobs).values({
     id: jobId,
+    organizationId: product.organizationId,
     jobType: "github_push",
     dedupeKey,
     payload: {
@@ -427,11 +460,14 @@ export async function POST(req: Request) {
       title,
       deliveryId,
     },
-  }).onConflictDoNothing({ target: pipelineJobs.dedupeKey });
+  }).onConflictDoNothing({ target: [pipelineJobs.organizationId, pipelineJobs.dedupeKey] });
   const [job] = await db
     .select({ id: pipelineJobs.id, status: pipelineJobs.status })
     .from(pipelineJobs)
-    .where(eq(pipelineJobs.dedupeKey, dedupeKey));
+    .where(and(
+      eq(pipelineJobs.organizationId, product.organizationId),
+      eq(pipelineJobs.dedupeKey, dedupeKey)
+    ));
 
   return NextResponse.json({
     status: "accepted",

@@ -7,6 +7,7 @@ import { ensureWorkspaceBootstrap } from "@/lib/seed";
 import { PageHeader } from "@/components/page-header";
 import { Avatar, Reveal, StatusChip } from "@/components/ui";
 import { relativeTime, fullTime } from "@/lib/time";
+import { resolvePageActor } from "@/lib/identity";
 
 export const dynamic = "force-dynamic";
 
@@ -49,6 +50,8 @@ function detailChips(detail: Record<string, unknown>): string[] {
 }
 
 export default async function ActivityPage() {
+  const actor = await resolvePageActor();
+  if (!actor) return null;
   await ensureWorkspaceBootstrap();
 
   const rows = await db
@@ -66,6 +69,7 @@ export default async function ActivityPage() {
     .from(auditEvents)
     .leftJoin(users, eq(auditEvents.actorId, users.id))
     .leftJoin(sessions, eq(auditEvents.sessionId, sessions.id))
+    .where(eq(auditEvents.organizationId, actor.organizationId))
     .orderBy(desc(auditEvents.createdAt))
     .limit(60);
 

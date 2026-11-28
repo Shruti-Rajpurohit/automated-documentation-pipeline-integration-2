@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { products, toneProfiles } from "@/db/schema";
+import { eq } from "drizzle-orm";
 import { resolveRequestActor } from "@/lib/identity";
 import { readRequestBodyText } from "@/lib/request-body";
 import { normalizeDocsRoot } from "@/lib/pipeline/docs";
@@ -116,15 +117,17 @@ export async function readProductInput(req: Request) {
 }
 
 export async function GET(req: Request) {
-  if (!(await resolveRequestActor(req))) {
+  const actor = await resolveRequestActor(req);
+  if (!actor) {
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
-  const rows = await db.select().from(products).orderBy(products.name);
+  const rows = await db.select().from(products).where(eq(products.organizationId, actor.organizationId)).orderBy(products.name);
   return NextResponse.json(rows);
 }
 
 export async function POST(req: Request) {
-  if (!(await resolveRequestActor(req))) {
+  const actor = await resolveRequestActor(req);
+  if (!actor) {
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
   let input;
@@ -142,6 +145,7 @@ export async function POST(req: Request) {
     await db.transaction(async (tx) => {
       await tx.insert(products).values({
         id,
+        organizationId: actor.organizationId,
         name: input.name,
         slug: input.slug,
         tagline: input.tagline,

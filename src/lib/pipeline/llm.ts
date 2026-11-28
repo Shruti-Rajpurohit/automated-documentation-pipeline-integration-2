@@ -36,6 +36,8 @@ interface LLMInput {
   sections: DocSection[];
   signals: Signal[];
   thoroughAudit?: boolean;
+  openrouterApiKey?: string;
+  ollamaUrl?: string;
 }
 
 interface ParsedEdit {
@@ -282,15 +284,16 @@ async function requestModel(
   provider: Provider,
   model: string,
   system: string,
-  prompt: string
+  prompt: string,
+  credentials?: Pick<LLMInput, "openrouterApiKey" | "ollamaUrl">
 ): Promise<ProviderResponse> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     if (provider === "openrouter") {
-      const key = process.env.OPENROUTER_API_KEY;
+      const key = credentials?.openrouterApiKey || process.env.OPENROUTER_API_KEY;
       if (!key) return { reason: "OPENROUTER_API_KEY_not_configured" };
-      const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      const response = await fetch(process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
         signal: controller.signal,
         headers: {
@@ -301,7 +304,7 @@ async function requestModel(
         },
         body: JSON.stringify({
           model: model || process.env.OPENROUTER_MODEL || "google/gemini-2.5-flash",
-          temperature: 0.2,
+          temperature: 0,
           messages: [
             { role: "system", content: system },
             { role: "user", content: prompt },
@@ -326,7 +329,7 @@ async function requestModel(
         : { reason: "empty_model_response" };
     }
 
-    const baseUrl = (process.env.OLLAMA_URL || "http://127.0.0.1:11434").replace(/\/+$/, "");
+    const baseUrl = (credentials?.ollamaUrl || process.env.OLLAMA_URL || "http://127.0.0.1:11434").replace(/\/+$/, "");
     const response = await fetch(`${baseUrl}/api/generate`, {
       method: "POST",
       signal: controller.signal,
@@ -338,7 +341,7 @@ async function requestModel(
         format: "json",
         stream: false,
         options: {
-          temperature: 0.2,
+          temperature: 0,
           num_ctx: Number(process.env.OLLAMA_NUM_CTX || 8192),
         },
       }),
@@ -431,7 +434,8 @@ async function analyzeImpactReport(
       provider,
       input.model,
       impactSystemPrompt(),
-      correctionRequired ? JSON.stringify({ prompt: JSON.parse(prompt), correctionRequired }) : prompt
+      correctionRequired ? JSON.stringify({ prompt: JSON.parse(prompt), correctionRequired }) : prompt,
+      input
     );
     if (!response.raw) return rejected(provider, response.reason ?? "empty_model_response");
     const parsed = parseImpactReport(response.raw);
@@ -561,7 +565,8 @@ async function generateProposalForDocument(
       JSON.stringify({
         ...prompt,
         ...(correctionRequired ? { correctionRequired } : {}),
-      })
+      }),
+      input
     );
     if (!response.raw) return rejected(provider, response.reason ?? "empty_model_response");
     const result = proposalFromOutput(scopedInput, provider, response.raw);
@@ -630,7 +635,8 @@ async function selfAuditProposal(
           formality: input.tone.formality,
           rules: input.tone.rules,
         },
-      })
+      }),
+      input
     );
     if (!response.raw) {
       console.warn("[docline] Self-audit failed; keeping validated draft:", response.reason);

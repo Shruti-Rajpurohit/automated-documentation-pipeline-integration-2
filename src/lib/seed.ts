@@ -10,8 +10,8 @@ async function bootstrapWorkspace(): Promise<void> {
     return;
   }
 
-  const existing = await db.select({ id: users.id }).from(users).limit(1);
-  if (existing.length > 0) return;
+  const existing = await db.select({ role: users.role }).from(users);
+  if (existing.some((user) => user.role !== "SYSTEM")) return;
 
   await db.insert(users).values([
     { id: "u-writer", name: "Writer", email: "writer@localhost", role: "WRITER", hue: 265 },

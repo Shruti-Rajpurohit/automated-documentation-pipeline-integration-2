@@ -297,7 +297,7 @@ export function LaunchForm({
           <div className="kicker mb-2">3 · Drafting provider</div>
           <div className="grid gap-3 sm:grid-cols-3">
             <button onClick={() => setProvider("local", "docline-local-1")} className={cx(card, provider === "local" && "border-mint/40 bg-mint-dim/40")}><Cpu size={14} className="mb-2 text-mint" /><span className="block text-[13px] text-snow">Deterministic</span></button>
-            <button disabled={!ollamaAvailable} onClick={() => setProvider("ollama", models[0] ?? "qwen2.5-coder:7b")} className={cx(card, provider === "ollama" && "border-mint/40 bg-mint-dim/40", !ollamaAvailable && "opacity-50")}><Terminal size={14} className="mb-2 text-mint" /><span className="block text-[13px] text-snow">Ollama {!ollamaAvailable && "(offline)"}</span></button>
+            <button disabled={!ollamaAvailable} onClick={() => setProvider("ollama", models[0] ?? "inkling-2-mini")} className={cx(card, provider === "ollama" && "border-mint/40 bg-mint-dim/40", !ollamaAvailable && "opacity-50")}><Terminal size={14} className="mb-2 text-mint" /><span className="block text-[13px] text-snow">Ollama {!ollamaAvailable && "(offline)"}</span></button>
             <button disabled={!openrouterAvailable} onClick={() => setProvider("openrouter", product?.defaultProvider === "openrouter" ? product.defaultModel : "google/gemini-2.5-flash")} className={cx(card, provider === "openrouter" && "border-mint/40 bg-mint-dim/40", !openrouterAvailable && "opacity-50")}><Cloud size={14} className="mb-2 text-mint" /><span className="block text-[13px] text-snow">OpenRouter {!openrouterAvailable && "(no key)"}</span></button>
           </div>
           {provider !== "local" && (
