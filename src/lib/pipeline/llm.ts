@@ -317,7 +317,7 @@ async function requestModel(
           reason: "openrouter_rate_limited (429): selected free/cloud model is temporarily busy — retry or pick another model",
         };
       }
-      if (!response.ok) return { reason: `http_${response.status}` };
+      if (!response.ok) { const detail = (await response.text().catch(() => "")).slice(0, 200); return { reason: `http_{response.status}: ${detail}` }; }
       let json: { choices?: { message?: { content?: string } }[] };
       try {
         json = await response.json() as typeof json;

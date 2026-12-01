@@ -8,6 +8,7 @@ import { resolvePageActor } from "@/lib/identity";
 import { Shell } from "@/components/shell";
 import { AuthWall } from "@/components/auth-wall";
 import "./globals.css";
+import { and } from "drizzle-orm";
 
 export const metadata: Metadata = {
   title: "Docline — Documentation that ships itself, with your sign-off",
@@ -23,7 +24,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   const [pending] = actor ? await db
     .select({ n: count() })
     .from(sessions)
-    .where(eq(sessions.organizationId, actor.organizationId))
+    .where(and(eq(sessions.organizationId, actor.organizationId), eq(sessions.status, "AWAITING_REVIEW")))
     : [{ n: 0 }];
 
   return (

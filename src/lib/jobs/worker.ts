@@ -34,7 +34,7 @@ function reportJobProgress(jobId: string, organizationId: string): (stage: strin
     try {
       await pool.query(
         `UPDATE pipeline_jobs
-         SET result = jsonb_build_object('stage', $2), updated_at = now()
+         SET result = jsonb_build_object('stage', $2::text), updated_at = now()
          WHERE id = $1 AND status = 'RUNNING' AND organization_id = $3`,
         [jobId, stage, organizationId]
       );
