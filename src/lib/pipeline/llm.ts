@@ -68,7 +68,7 @@ interface ImpactReport {
 const DOC_KINDS: DocKind[] = ["api", "developer", "user", "blog", "other"];
 const MAX_ANALYSIS_DIFF_CHARS = Number(process.env.LLM_MAX_DIFF_CHARS || 15_000);
 const MAX_DOCUMENTS = 5;
-MAX_DOCUMENT_CHARS = Number(process.env.LLM_MAX_DOC_CHARS || 8_000);
+const MAX_DOCUMENT_CHARS = Number(process.env.LLM_MAX_DOC_CHARS || 8_000);
 const REQUEST_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS || 300_000);
 
 function rejected(provider: "openrouter" | "ollama", reason: string): LLMProviderResult {
@@ -317,7 +317,7 @@ async function requestModel(
           reason: "openrouter_rate_limited (429): selected free/cloud model is temporarily busy — retry or pick another model",
         };
       }
-      if (!response.ok) { const detail = (await response.text().catch(() => "")).slice(0, 200); return { reason: `http_{response.status}: ${detail}` }; }
+      if (!response.ok) { const detail = (await response.text().catch(() => "")).slice(0, 200); return { reason: `http_${response.status}: ${detail}` }; }
       let json: { choices?: { message?: { content?: string } }[] };
       try {
         json = await response.json() as typeof json;
