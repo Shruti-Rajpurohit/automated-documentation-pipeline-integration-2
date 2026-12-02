@@ -293,40 +293,52 @@ async function requestModel(
     if (provider === "openrouter") {
       const key = credentials?.openrouterApiKey || process.env.OPENROUTER_API_KEY;
       if (!key) return { reason: "OPENROUTER_API_KEY_not_configured" };
-      const response = await fetch(process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        signal: controller.signal,
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${key}`,
-          "HTTP-Referer": "http://localhost",
-          "X-Title": "Docline",
-        },
-        body: JSON.stringify({
-          model: model || process.env.OPENROUTER_MODEL || "google/gemini-2.5-flash",
-          temperature: 0,
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: prompt },
-          ],
-          response_format: { type: "json_object" },
-        }),
-      });
-      if (response.status === 429) {
-        return {
-          reason: "openrouter_rate_limited (429): selected free/cloud model is temporarily busy — retry or pick another model",
-        };
+      for (let rateAttempt = 0; rateAttempt < 3; rateAttempt++) {
+        const response = await fetch(process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          signal: controller.signal,
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${key}`,
+            "HTTP-Referer": "http://localhost",
+            "X-Title": "Docline",
+          },
+          body: JSON.stringify({
+            model: model || process.env.OPENROUTER_MODEL || "recursive/flint-v1.0:free",
+            temperature: 0,
+            messages: [
+              { role: "system", content: system },
+              { role: "user", content: prompt },
+            ],
+            response_format: { type: "json_object" },
+          }),
+        });
+        if (response.status === 429) {
+          if (rateAttempt < 2) {
+            const parsed = Number(response.headers.get("retry-after"));
+            const retryAfterSec = Number.isFinite(parsed) && parsed > 0 ? parsed : 30;
+            const waitMs = Math.min(Math.max(retryAfterSec, 15), 65) * 1000;
+            await new Promise((r) => setTimeout(r, waitMs));
+            continue;
+          }
+          return {
+            reason: "openrouter_rate_limited (429): selected free/cloud model is temporarily busy — retry or pick another model",
+          };
+        }
+        if (!response.ok) {
+          const detail = (await response.text().catch(() => "")).slice(0, 200);
+          return { reason: `http_${response.status}: ${detail}` };
+        }
+        let json: { choices?: { message?: { content?: string } }[] };
+        try {
+          json = await response.json() as typeof json;
+        } catch (error) {
+          return { reason: `invalid_provider_response_json: ${error instanceof Error ? error.message : "parse failed"}` };
+        }
+        return json.choices?.[0]?.message?.content
+          ? { raw: json.choices[0].message.content }
+          : { reason: "empty_model_response" };
       }
-      if (!response.ok) { const detail = (await response.text().catch(() => "")).slice(0, 200); return { reason: `http_${response.status}: ${detail}` }; }
-      let json: { choices?: { message?: { content?: string } }[] };
-      try {
-        json = await response.json() as typeof json;
-      } catch (error) {
-        return { reason: `invalid_provider_response_json: ${error instanceof Error ? error.message : "parse failed"}` };
-      }
-      return json.choices?.[0]?.message?.content
-        ? { raw: json.choices[0].message.content }
-        : { reason: "empty_model_response" };
     }
 
     const baseUrl = (credentials?.ollamaUrl || process.env.OLLAMA_URL || "http://127.0.0.1:11434").replace(/\/+$/, "");
